@@ -71,7 +71,11 @@ Else
 	popd;
 }
 pushd vcpkg;
-git reset --hard origin/master;
+# Use the vcpkg revision that vcpkg.json pins, rather than the newest one. The newest one brings newer
+# build tools (such as Python 3.15) that the pinned dependency versions do not work with.
+$vcpkg_baseline = (Get-Content (Join-Path "$($ScriptRoot)" "vcpkg.json") -Raw | ConvertFrom-Json).'builtin-baseline';
+git reset --hard $vcpkg_baseline;
+If ($LastExitCode -ne 0) { Write-Error "Unable to check out vcpkg revision $vcpkg_baseline"; exit 1 }
 .\bootstrap-vcpkg.bat;
 
 $triplet = "x86-windows"; # vcpkg default
