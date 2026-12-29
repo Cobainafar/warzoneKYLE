@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace ResearchPath
@@ -87,5 +88,44 @@ struct Schedule
 /// still behind it. This is a very good estimate of the fastest order, though not proven to be the best possible.
 /// Research rates are in points per second. Waiting for power is not included.
 Schedule schedulePath(const std::vector<Topic> &topics, const Path &path, const std::vector<uint32_t> &facilityRates);
+
+/// Several research goals, the most important first, and what is available to reach them.
+struct GoalRequest
+{
+	std::vector<size_t> goals;
+	size_t stations = 0;               ///< Research facilities to share the work between
+	uint32_t pointsPerSecond = 0;      ///< What each of them does now
+	std::vector<size_t> rateUpgrades;  ///< Topics which make every station faster, in the order they have to be researched
+	uint32_t pointsPerUpgrade = 0;     ///< How much faster each of those makes a station
+	bool fastest = true;               ///< Add rate upgrades which aren't needed, if that reaches the goals sooner
+};
+
+constexpr int NOT_A_GOAL = -1;  ///< Owner of topics which are only there to speed up research
+
+struct StationJob
+{
+	size_t topic = 0;
+	size_t station = 0;
+	uint64_t startMs = 0;
+	uint64_t endMs = 0;
+	int goal = 0;           ///< Index of the most important goal that needs the topic, or NOT_A_GOAL
+	bool finished = false;  ///< Otherwise it is paused, to be continued in a later job
+};
+
+struct GoalPlan
+{
+	std::vector<StationJob> jobs;                  ///< In start order. One topic can have several jobs, if it gets paused.
+	std::vector<std::optional<uint64_t>> goalMs;   ///< When each goal is reached. Empty if a blocked topic is in the way.
+	std::vector<size_t> extraTopics;               ///< Rate upgrades (and what leads to them) which no goal needs
+	uint64_t totalMs = 0;                          ///< When all research that can be done is done
+	uint64_t downtimeMs = 0;                       ///< Time spent waiting until then, for all stations together
+	uint64_t savedFirstGoalMs = 0;                 ///< How much sooner extra topics get to the first goal
+	uint64_t savedTotalMs = 0;                     ///< How much sooner they get to the last one
+};
+
+/// Plans what every station does, and when. A goal never has to wait for a less important one: stations only work on
+/// lesser goals while they would otherwise be idle, and pause that work (keeping its progress) as soon as they are needed.
+/// Waiting for power is not included. The plan isn't always proven to be the fastest possible.
+GoalPlan planGoals(const std::vector<Topic> &topics, const GoalRequest &request);
 
 } // namespace ResearchPath
