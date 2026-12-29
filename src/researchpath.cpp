@@ -24,53 +24,67 @@
 
 #include <algorithm>
 #include <iterator>
-#include <unordered_map>
 
 namespace ResearchPath
 {
 
-Path findPath(const std::vector<Topic> &topics, size_t target, bool includeCompleted)
+namespace
+{
+
+std::vector<size_t> toList(const std::vector<bool> &set)
+{
+	std::vector<size_t> list;
+	for (size_t i = 0; i < set.size(); ++i)
+	{
+		if (set[i])
+		{
+			list.push_back(i);
+		}
+	}
+	return list;
+}
+
+} // anonymous namespace
+
+Path findPath(const std::vector<Topic> &topics, const std::vector<size_t> &targets, bool includeCompleted, const std::vector<size_t> &extraTopics)
 {
 	Path path;
-	if (target >= topics.size())
-	{
-		return path;
-	}
 
-	// What is still needed: walk back from the target, stopping at anything that is complete or can be started anyway.
+	// What is still needed: walk back from the targets, stopping at anything that is complete or can be started anyway.
 	std::vector<bool> needed(topics.size(), false);
 	std::vector<bool> included(topics.size(), false);
 	std::vector<size_t> pending;
-	if (!topics[target].completed)
+	auto need = [&](size_t topic) {
+		if (topic < topics.size() && !topics[topic].completed && !needed[topic])
+		{
+			needed[topic] = true;
+			included[topic] = true;
+			pending.push_back(topic);
+		}
+	};
+	for (size_t target : targets)
 	{
-		needed[target] = true;
-		pending.push_back(target);
+		if (target < topics.size())
+		{
+			included[target] = true;
+			need(target);
+		}
 	}
-	included[target] = true;
+	std::for_each(extraTopics.begin(), extraTopics.end(), need);
 	while (!pending.empty())
 	{
 		const Topic &topic = topics[pending.back()];
 		pending.pop_back();
-		if (topic.unlocked)
+		if (!topic.unlocked)
 		{
-			continue;
-		}
-		for (size_t prerequisite : topic.prerequisites)
-		{
-			if (prerequisite < topics.size() && !topics[prerequisite].completed && !needed[prerequisite])
-			{
-				needed[prerequisite] = true;
-				included[prerequisite] = true;
-				pending.push_back(prerequisite);
-			}
+			std::for_each(topic.prerequisites.begin(), topic.prerequisites.end(), need);
 		}
 	}
 
 	if (includeCompleted)
 	{
-		std::vector<bool> visited(topics.size(), false);
-		visited[target] = true;
-		pending.push_back(target);
+		std::vector<bool> visited = included;
+		pending = toList(included);
 		while (!pending.empty())
 		{
 			size_t current = pending.back();
@@ -91,7 +105,7 @@ Path findPath(const std::vector<Topic> &topics, size_t target, bool includeCompl
 	enum class Visit : uint8_t { No, Open, Done };
 	std::vector<Visit> visit(topics.size(), Visit::No);
 	std::vector<size_t> stage(topics.size(), 0);
-	pending.push_back(target);
+	pending = toList(included);
 	while (!pending.empty())
 	{
 		size_t current = pending.back();
@@ -156,147 +170,6 @@ Path findPath(const std::vector<Topic> &topics, size_t target, bool includeCompl
 	return path;
 }
 
-Schedule schedulePath(const std::vector<Topic> &topics, const Path &path, const std::vector<uint32_t> &facilityRates)
-{
-	Schedule schedule;
-	const bool canResearch = std::any_of(facilityRates.begin(), facilityRates.end(), [](uint32_t rate) { return rate > 0; });
-	if (!path.reachable() || (!canResearch && path.neededCount > 0))
-	{
-		return schedule;
-	}
-
-	struct Job
-	{
-		size_t topic = 0;
-		std::vector<size_t> followers;
-		size_t waitingFor = 0;
-		uint64_t chainPoints = 0;  // This topic, plus the longest chain of topics that depends on it.
-		uint64_t readyMs = 0;
-		bool assigned = false;
-	};
-	std::vector<Job> jobs;
-	std::unordered_map<size_t, size_t> jobOfTopic;
-	for (const Step &step : path.steps)
-	{
-		if (step.needed)
-		{
-			jobOfTopic[step.topic] = jobs.size();
-			Job job;
-			job.topic = step.topic;
-			jobs.push_back(job);
-		}
-	}
-	for (size_t i = 0; i < jobs.size(); ++i)
-	{
-		const Topic &topic = topics[jobs[i].topic];
-		if (topic.unlocked)
-		{
-			continue;
-		}
-		for (size_t prerequisite : topic.prerequisites)
-		{
-			auto found = jobOfTopic.find(prerequisite);
-			if (found != jobOfTopic.end())
-			{
-				jobs[found->second].followers.push_back(i);
-				++jobs[i].waitingFor;
-			}
-		}
-	}
-	// Jobs are in stage order, so followers always come later in the list.
-	for (size_t i = jobs.size(); i-- > 0;)
-	{
-		uint64_t longest = 0;
-		for (size_t follower : jobs[i].followers)
-		{
-			longest = std::max(longest, jobs[follower].chainPoints);
-		}
-		jobs[i].chainPoints = longest + topics[jobs[i].topic].remainingPoints;
-	}
-
-	std::vector<uint64_t> freeAtMs(facilityRates.size(), 0);
-	uint64_t now = 0;
-	for (size_t remaining = jobs.size(); remaining > 0;)
-	{
-		// Most urgent topic that can start now. Topics already in progress keep their facility.
-		size_t best = jobs.size();
-		for (size_t i = 0; i < jobs.size(); ++i)
-		{
-			const Job &job = jobs[i];
-			if (job.assigned || job.waitingFor > 0 || job.readyMs > now)
-			{
-				continue;
-			}
-			if (best == jobs.size())
-			{
-				best = i;
-				continue;
-			}
-			bool started = topics[job.topic].started;
-			bool bestStarted = topics[jobs[best].topic].started;
-			if (started != bestStarted ? started : job.chainPoints > jobs[best].chainPoints)
-			{
-				best = i;
-			}
-		}
-		// Fastest facility that is free now.
-		size_t facility = facilityRates.size();
-		for (size_t i = 0; i < facilityRates.size(); ++i)
-		{
-			if (facilityRates[i] > 0 && freeAtMs[i] <= now && (facility == facilityRates.size() || facilityRates[i] > facilityRates[facility]))
-			{
-				facility = i;
-			}
-		}
-
-		if (best < jobs.size() && facility < facilityRates.size())
-		{
-			Job &job = jobs[best];
-			const uint64_t rate = facilityRates[facility];
-			ScheduledTopic scheduled;
-			scheduled.topic = job.topic;
-			scheduled.facility = facility;
-			scheduled.startMs = now;
-			scheduled.endMs = now + (static_cast<uint64_t>(topics[job.topic].remainingPoints) * 1000 + rate - 1) / rate;
-			freeAtMs[facility] = scheduled.endMs;
-			job.assigned = true;
-			for (size_t follower : job.followers)
-			{
-				--jobs[follower].waitingFor;
-				jobs[follower].readyMs = std::max(jobs[follower].readyMs, scheduled.endMs);
-			}
-			schedule.totalMs = std::max(schedule.totalMs, scheduled.endMs);
-			schedule.topics.push_back(scheduled);
-			--remaining;
-			continue;
-		}
-
-		// Nothing can start: move on to the next time that something changes.
-		uint64_t next = UINT64_MAX;
-		for (size_t i = 0; i < facilityRates.size(); ++i)
-		{
-			if (facilityRates[i] > 0 && freeAtMs[i] > now)
-			{
-				next = std::min(next, freeAtMs[i]);
-			}
-		}
-		for (const Job &job : jobs)
-		{
-			if (!job.assigned && job.waitingFor == 0 && job.readyMs > now)
-			{
-				next = std::min(next, job.readyMs);
-			}
-		}
-		if (next == UINT64_MAX)
-		{
-			return Schedule();  // Only possible if the prerequisites contain a cycle.
-		}
-		now = next;
-	}
-	schedule.valid = true;
-	return schedule;
-}
-
 namespace
 {
 
@@ -327,14 +200,12 @@ Simulation simulate(const std::vector<Topic> &topics, const GoalRequest &request
 	Simulation result;
 	result.endMs.resize(topics.size());
 	std::vector<uint64_t> left(topics.size(), 0);  // In thousandths of a point, so that points per second are the same as these per ms.
-	std::vector<bool> listed(topics.size(), false);
 	std::vector<bool> running(topics.size(), false);
 	std::vector<bool> isUpgrade(topics.size(), false);
 	for (const auto &rank : ranks)
 	{
 		for (size_t topic : rank)
 		{
-			listed[topic] = true;
 			left[topic] = topics[topic].remainingPoints * MILLI;
 		}
 	}
@@ -346,9 +217,17 @@ Simulation simulate(const std::vector<Topic> &topics, const GoalRequest &request
 	std::vector<Station> stations(request.stations);
 	uint64_t now = 0;
 	uint64_t rate = request.pointsPerSecond;
+	std::vector<size_t> elsewhere;
+	for (size_t topic = 0; topic < topics.size(); ++topic)
+	{
+		if (!topics[topic].completed && topics[topic].elsewhereMs.has_value())
+		{
+			elsewhere.push_back(topic);
+		}
+	}
 
 	auto canStart = [&](size_t topic) {
-		if (running[topic] || result.endMs[topic].has_value() || topics[topic].blocked)
+		if (running[topic] || result.endMs[topic].has_value() || topics[topic].blocked || topics[topic].elsewhereMs.has_value())
 		{
 			return false;
 		}
@@ -415,12 +294,20 @@ Simulation simulate(const std::vector<Topic> &topics, const GoalRequest &request
 				step = std::min(step, (left[station.topic] + rate - 1) / rate);
 			}
 		}
+		for (size_t topic : elsewhere)
+		{
+			if (!result.endMs[topic].has_value())
+			{
+				step = std::min(step, std::max<uint64_t>(*topics[topic].elsewhereMs, now + 1) - now);
+			}
+		}
 		if (step == UINT64_MAX)
 		{
 			break;  // Everything left is behind a blocked topic.
 		}
 		now += step;
 		const uint64_t done = step * rate;
+		uint64_t nextRate = rate;
 		for (size_t i = 0; i < stations.size(); ++i)
 		{
 			if (!stations[i].busy)
@@ -435,10 +322,22 @@ Simulation simulate(const std::vector<Topic> &topics, const GoalRequest &request
 				release(i);
 				if (isUpgrade[topic])
 				{
-					rate += request.pointsPerUpgrade;
+					nextRate += request.pointsPerUpgrade;
 				}
 			}
 		}
+		for (size_t topic : elsewhere)
+		{
+			if (!result.endMs[topic].has_value() && *topics[topic].elsewhereMs <= now)
+			{
+				result.endMs[topic] = now;
+				if (isUpgrade[topic])
+				{
+					nextRate += request.pointsPerUpgrade;
+				}
+			}
+		}
+		rate = nextRate;
 	}
 	for (size_t i = 0; i < stations.size(); ++i)
 	{
@@ -474,19 +373,6 @@ void addMissing(const std::vector<Topic> &topics, size_t topic, std::vector<bool
 			pending.insert(pending.end(), topics[current].prerequisites.begin(), topics[current].prerequisites.end());
 		}
 	}
-}
-
-std::vector<size_t> toList(const std::vector<bool> &set)
-{
-	std::vector<size_t> list;
-	for (size_t i = 0; i < set.size(); ++i)
-	{
-		if (set[i])
-		{
-			list.push_back(i);
-		}
-	}
-	return list;
 }
 
 /// Sorts topics by the longest chain of research that waits for them. Topics in `hurried` count for `weight` quarters.

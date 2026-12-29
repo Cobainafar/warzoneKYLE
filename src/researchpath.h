@@ -44,6 +44,7 @@ struct Topic
 	bool completed = false;
 	bool started = false;               ///< Being researched right now
 	bool unlocked = false;              ///< Can be researched whether or not its prerequisites are complete
+	std::optional<uint64_t> elsewhereMs; ///< Someone else is on it, and finishes it after this long: no station of ours is needed
 	bool blocked = false;               ///< Can't be researched, even once its prerequisites are complete
 };
 
@@ -51,43 +52,23 @@ struct Step
 {
 	size_t topic = 0;
 	size_t stage = 0;     ///< Column in the tree: 0 has no listed prerequisites, and each topic comes after all of its own
-	bool needed = false;  ///< Still has to be researched to reach the target
+	bool needed = false;  ///< Still has to be researched
 };
 
 struct Path
 {
-	std::vector<Step> steps;           ///< Ordered by stage, so every topic comes after its prerequisites. The target is included.
-	size_t neededCount = 0;            ///< Topics still to research, including the target
+	std::vector<Step> steps;           ///< Ordered by stage, so every topic comes after its prerequisites. The targets are included.
+	size_t neededCount = 0;            ///< Topics still to research, including the targets
 	uint64_t neededPoints = 0;
 	uint64_t neededPower = 0;
-	std::vector<size_t> blockedTopics; ///< Needed topics which can't be researched. The target is out of reach if there are any.
+	std::vector<size_t> blockedTopics; ///< Needed topics which can't be researched. A target is out of reach if there are any.
 
 	bool reachable() const { return blockedTopics.empty(); }
 };
 
-/// Finds everything leading to the target.
+/// Finds everything leading to the targets, and to any extra topics that should be shown with them.
 /// With includeCompleted, the history behind completed topics is listed too (with needed == false).
-Path findPath(const std::vector<Topic> &topics, size_t target, bool includeCompleted);
-
-struct ScheduledTopic
-{
-	size_t topic = 0;
-	size_t facility = 0;   ///< Index into the facility rates
-	uint64_t startMs = 0;
-	uint64_t endMs = 0;
-};
-
-struct Schedule
-{
-	std::vector<ScheduledTopic> topics;  ///< In start order
-	uint64_t totalMs = 0;
-	bool valid = false;                  ///< False if the target can't be reached, or no facility can do research
-};
-
-/// Shares the needed topics between facilities, always starting the topic with the longest chain of research
-/// still behind it. This is a very good estimate of the fastest order, though not proven to be the best possible.
-/// Research rates are in points per second. Waiting for power is not included.
-Schedule schedulePath(const std::vector<Topic> &topics, const Path &path, const std::vector<uint32_t> &facilityRates);
+Path findPath(const std::vector<Topic> &topics, const std::vector<size_t> &targets, bool includeCompleted, const std::vector<size_t> &extraTopics = {});
 
 /// Several research goals, the most important first, and what is available to reach them.
 struct GoalRequest

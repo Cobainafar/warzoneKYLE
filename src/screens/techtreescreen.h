@@ -17,12 +17,18 @@
 	Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 */
 /** @file
- *  The tech tree screen: search for a research topic, and see everything that leads to it.
- *  It only reads the game state, so opening it never affects a multiplayer game.
+ *  The tech tree screen: search for a research topic, make it a goal, and see everything that leads to it.
  */
 
 #pragma once
 
+#include "lib/ivis_opengl/pietypes.h"
+
 /// Opens the tech tree on top of the game, or closes it if it is already open.
 void toggleTechTreeScreen();
 void closeTechTreeScreen();
+bool techTreeScreenIsOpen();
+
+/// Each goal has its own colour. Negative numbers are for extra upgrades.
+PIELIGHT researchGoalColour(int goal);
+PIELIGHT researchGoalFill(int goal);

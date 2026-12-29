@@ -17,40 +17,43 @@
 	Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 */
 /** @file
- *  The tech tree screen. The route to a topic is worked out in researchpath.cpp; this is only the display.
+ *  The tech tree screen. The route to a topic is worked out in researchpath.cpp, and the goals are
+ *  kept in autoresearch.cpp; this is only the display.
  */
 
 #include "techtreescreen.h"
+#include "../autoresearch.h"
 #include "../researchpath.h"
 
 #include "lib/framework/frame.h"
 #include "lib/framework/input.h"
 #include "lib/framework/math_ext.h"
+#include "lib/framework/physfs_ext.h"
 #include "lib/gamelib/gtime.h"
 #include "lib/ivis_opengl/bitimage.h"
 #include "lib/ivis_opengl/pieblitfunc.h"
 #include "lib/ivis_opengl/piepalette.h"
 #include "lib/ivis_opengl/screen.h"
+#include "lib/netplay/netplay.h"
 #include "lib/widget/button.h"
 #include "lib/widget/checkbox.h"
 #include "lib/widget/editbox.h"
 #include "lib/widget/form.h"
 #include "lib/widget/label.h"
-#include "lib/widget/paragraph.h"
 #include "lib/widget/scrollablelist.h"
 #include "lib/widget/widget.h"
 
 #include "../console.h"
+#include "../game.h"
 #include "../hci.h"
-#include "../keybind.h"
 #include "../hci/objects_stats.h"
 #include "../intdisplay.h"
 #include "../intimage.h"
+#include "../keybind.h"
 #include "../loop.h"
 #include "../messagedef.h"
 #include "../mission.h"
 #include "../multiplay.h"
-#include "../objmem.h"
 #include "../research.h"
 #include "../stats.h"
 #include "../structure.h"
@@ -58,137 +61,85 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <map>
+#include <set>
 
 struct TechTreeScreen;
 static std::shared_ptr<TechTreeScreen> psCurrentTechTreeScreen;
 
-// Remembered while the game is running, so that reopening the screen carries on where it was.
-// The ID is used because indexes change if another game is loaded.
-static WzString lastTargetId;
-static bool lastShowResearched = false;
-
-// MARK: - Reading the game state
-
-enum class TechState
+enum class TechTreeView
 {
-	Researched,
-	InProgress,
-	Ready,          ///< Can be researched right now
-	NeedsStructure, ///< Everything is researched, but a building is missing
-	Locked,         ///< Something else has to be researched first
-	Unavailable     ///< Can't be researched in this game
+	Tree,
+	Steps,
+	Stations
 };
 
-struct TechTreeData
-{
-	std::vector<ResearchPath::Topic> topics;
-	std::vector<TechState> states;
-	std::vector<uint32_t> facilityRates;
+// MARK: - Settings
 
-	uint32_t bestRate() const
-	{
-		return facilityRates.empty() ? 0 : *std::max_element(facilityRates.begin(), facilityRates.end());
-	}
+/// What the screen remembers. Favourites and the view are also kept between games.
+struct TechTreeSettings
+{
+	bool loaded = false;
+	std::set<std::string> favourites;  // By ID, because these are for every game
+	TechTreeView view = TechTreeView::Steps;
+	size_t stations = 5;
+	bool showResearched = false;
+	bool favouritesTab = false;
 };
+static TechTreeSettings settings;
+static const char *const SETTINGS_FILE = "techtree.json";
 
-static std::vector<UWORD> missingStructures(const RESEARCH &research)
+static void loadSettings()
 {
-	std::vector<UWORD> missing;
-	if (selectedPlayer < MAX_PLAYERS)
+	if (settings.loaded)
 	{
-		std::copy_if(research.pStructList.begin(), research.pStructList.end(), std::back_inserter(missing), [](UWORD structure) {
-			return !checkSpecificStructExists(structure, selectedPlayer);
-		});
+		return;
 	}
-	return missing;
+	settings.loaded = true;
+	if (!PHYSFS_exists(SETTINGS_FILE))
+	{
+		return;
+	}
+	const auto root = parseJsonFile(SETTINGS_FILE);
+	if (!root.has_value() || !root->is_object())
+	{
+		return;
+	}
+	try
+	{
+		settings.favourites = root->value("favourites", std::set<std::string>());
+		settings.view = static_cast<TechTreeView>(clip(root->value("view", static_cast<int>(settings.view)), 0, 2));
+	}
+	catch (const std::exception &e)
+	{
+		debug(LOG_ERROR, "%s is invalid: %s", SETTINGS_FILE, e.what());
+	}
 }
 
-static TechTreeData readTechTreeData()
+static void saveSettings()
 {
-	TechTreeData data;
-	data.topics.resize(asResearch.size());
-	data.states.resize(asResearch.size(), TechState::Locked);
-	const bool havePlayer = selectedPlayer < MAX_PLAYERS && asPlayerResList[selectedPlayer].size() == asResearch.size();
-
-	for (size_t i = 0; i < asResearch.size(); ++i)
-	{
-		const RESEARCH &research = asResearch[i];
-		ResearchPath::Topic &topic = data.topics[i];
-		topic.prerequisites.assign(research.pPRList.begin(), research.pPRList.end());
-		topic.remainingPoints = research.researchPoints;
-		topic.power = research.researchPower;
-		if (!havePlayer)
-		{
-			topic.unlocked = topic.prerequisites.empty();
-			continue;
-		}
-
-		const PLAYER_RESEARCH &playerResearch = asPlayerResList[selectedPlayer][i];
-		topic.completed = IsResearchCompleted(&playerResearch);
-		topic.started = !topic.completed && IsResearchStartedPending(&playerResearch);
-		topic.remainingPoints -= std::min<uint32_t>(topic.remainingPoints, playerResearch.currentPoints);
-		if (playerResearch.currentPoints > 0)
-		{
-			topic.power = 0;  // Paid when the research started.
-		}
-		const bool disabled = IsResearchDisabled(&playerResearch);
-		topic.unlocked = !disabled && (IsResearchPossible(&playerResearch) || topic.started || IsResearchCancelledPending(&playerResearch));
-		topic.blocked = disabled || (!topic.unlocked && (topic.prerequisites.empty() || (!bMultiPlayer && research.keyTopic)));
-
-		TechState &state = data.states[i];
-		if (topic.completed)
-		{
-			state = TechState::Researched;
-		}
-		else if (topic.started)
-		{
-			state = TechState::InProgress;
-		}
-		else if (topic.blocked)
-		{
-			state = TechState::Unavailable;
-		}
-		else if (researchAvailable(static_cast<int>(i), selectedPlayer, ModeQueue))
-		{
-			state = TechState::Ready;
-		}
-		else if (std::all_of(research.pPRList.begin(), research.pPRList.end(), [](UWORD prerequisite) {
-			return IsResearchCompleted(&asPlayerResList[selectedPlayer][prerequisite]);
-		}))
-		{
-			state = TechState::NeedsStructure;
-		}
-	}
-
-	if (havePlayer)
-	{
-		for (const STRUCTURE *psStruct : apsStructLists[selectedPlayer])
-		{
-			if (psStruct->pStructureType->type == REF_RESEARCH && psStruct->status == SS_BUILT && !psStruct->died)
-			{
-				data.facilityRates.push_back(std::max(getBuildingResearchPoints(psStruct), 0));
-			}
-		}
-	}
-	return data;
+	nlohmann::json root = nlohmann::json::object();
+	root["favourites"] = settings.favourites;
+	root["view"] = static_cast<int>(settings.view);
+	saveJSONToFile(root, SETTINGS_FILE);
 }
 
-static optional<size_t> findTopicById(const WzString &id)
+static bool isFavourite(size_t topic)
 {
-	for (size_t i = 0; i < asResearch.size(); ++i)
-	{
-		if (asResearch[i].id == id)
-		{
-			return i;
-		}
-	}
-	return nullopt;
+	return settings.favourites.count(asResearch[topic].id.toUtf8()) != 0;
 }
 
-static WzString topicName(size_t topic)
+static void toggleFavourite(size_t topic)
 {
-	return WzString::fromUtf8(getLocalizedStatsName(&asResearch[topic]));
+	const std::string id = asResearch[topic].id.toUtf8();
+	if (settings.favourites.erase(id) == 0)
+	{
+		settings.favourites.insert(id);
+	}
+	saveSettings();
 }
+
+// MARK: - Descriptions
 
 static void appendToList(WzString &list, const WzString &item)
 {
@@ -216,7 +167,7 @@ static WzString unlockedItems(const RESEARCH &research)
 
 static WzString describeTopic(const RESEARCH &research)
 {
-	WzString items = unlockedItems(research);
+	const WzString items = unlockedItems(research);
 	if (!items.isEmpty())
 	{
 		return WzString::format(_("Unlocks: %s"), items.toUtf8().c_str());
@@ -236,14 +187,42 @@ static WzString describeTopic(const RESEARCH &research)
 	return description;
 }
 
-static WzString missingStructureText(const RESEARCH &research)
+/// Everything the views need, for the goals and settings of the moment.
+struct TechTreeData
 {
-	WzString names;
-	for (UWORD structure : missingStructures(research))
+	ResearchSnapshot research;
+	std::vector<size_t> goals;       ///< Or the one topic that is being looked at
+	ResearchPath::GoalPlan plan;
+	std::set<size_t> extras;         ///< Upgrades that are only there for speed
+	size_t stations = 1;
+	bool whole = false;
+
+	int goalIndex(size_t topic) const
 	{
-		appendToList(names, WzString::fromUtf8(getLocalizedStatsName(&asStructureStats[structure])));
+		const auto found = std::find(goals.begin(), goals.end(), topic);
+		return found == goals.end() ? -1 : static_cast<int>(found - goals.begin());
 	}
-	return names.isEmpty() ? names : WzString::format(_("Needs building: %s"), names.toUtf8().c_str());
+
+	uint64_t researchMs(size_t topic) const
+	{
+		return research.topics[topic].remainingPoints * uint64_t(1000) / std::max(research.pointsPerSecond, 1u);
+	}
+};
+
+static std::string topicTip(size_t topic, const TechTreeData &data)
+{
+	const RESEARCH &research = asResearch[topic];
+	WzString tip = researchTopicName(topic) + "\n" + WzString::format(_("Cost: %u"), research.researchPower);
+	const WzString items = unlockedItems(research);
+	if (!items.isEmpty())
+	{
+		tip += "\n" + WzString::format(_("Unlocks: %s"), items.toUtf8().c_str());
+	}
+	if (data.research.states[topic] == TechState::NeedsStructure)
+	{
+		tip += "\n" + WzString::format(_("Needs building: %s"), missingResearchStructuresText(research).toUtf8().c_str());
+	}
+	return tip.toUtf8();
 }
 
 // MARK: - Display helpers
@@ -258,11 +237,11 @@ static TechColours techColours(TechState state)
 {
 	switch (state)
 	{
-	case TechState::Researched:     return {pal_RGBA(16, 62, 30, 255), pal_RGBA(80, 190, 100, 255)};
-	case TechState::InProgress:     return {pal_RGBA(18, 48, 96, 255), pal_RGBA(100, 170, 255, 255)};
-	case TechState::Ready:          return {pal_RGBA(92, 70, 8, 255), pal_RGBA(255, 205, 60, 255)};
+	case TechState::Researched:     return {pal_RGBA(18, 63, 32, 255), pal_RGBA(111, 217, 135, 255)};
+	case TechState::InProgress:     return {pal_RGBA(23, 55, 104, 255), pal_RGBA(125, 184, 255, 255)};
+	case TechState::Ready:          return {pal_RGBA(89, 68, 8, 255), pal_RGBA(255, 212, 92, 255)};
 	case TechState::NeedsStructure: return {pal_RGBA(88, 42, 8, 255), pal_RGBA(255, 140, 50, 255)};
-	case TechState::Locked:         return {pal_RGBA(34, 34, 50, 255), pal_RGBA(125, 125, 150, 255)};
+	case TechState::Locked:         return {pal_RGBA(37, 37, 58, 255), pal_RGBA(163, 165, 196, 255)};
 	case TechState::Unavailable:    return {pal_RGBA(66, 14, 14, 255), pal_RGBA(215, 70, 70, 255)};
 	}
 	return {WZCOL_BLACK, WZCOL_WHITE};
@@ -282,15 +261,62 @@ static const char *techStateName(TechState state)
 	return "";
 }
 
-static WzString formatResearchTime(uint64_t ms)
+PIELIGHT researchGoalColour(int goal)
 {
-	const unsigned seconds = static_cast<unsigned>((ms + 999) / 1000);
-	if (seconds < 3600)
+	switch (goal)
 	{
-		return WzString::format("%u:%02u", seconds / 60, seconds % 60);
+	case 0: return pal_RGBA(140, 152, 221, 255);
+	case 1: return pal_RGBA(255, 179, 122, 255);
+	case 2: return pal_RGBA(127, 224, 200, 255);
+	case 3: return pal_RGBA(255, 143, 163, 255);
+	case 4: return pal_RGBA(211, 224, 122, 255);
+	default: return pal_RGBA(231, 155, 255, 255);  // Extra upgrades
 	}
-	return WzString::format("%u:%02u:%02u", seconds / 3600, (seconds / 60) % 60, seconds % 60);
 }
+
+PIELIGHT researchGoalFill(int goal)
+{
+	switch (goal)
+	{
+	case 0: return pal_RGBA(63, 77, 168, 255);
+	case 1: return pal_RGBA(138, 75, 28, 255);
+	case 2: return pal_RGBA(27, 106, 90, 255);
+	case 3: return pal_RGBA(140, 51, 72, 255);
+	case 4: return pal_RGBA(94, 102, 31, 255);
+	default: return pal_RGBA(61, 35, 80, 255);
+	}
+}
+
+static const char *goalTitle(size_t goal)
+{
+	switch (goal)
+	{
+	case 0: return _("Primary research goal");
+	case 1: return _("Secondary research goal");
+	case 2: return _("Third research goal");
+	case 3: return _("Fourth research goal");
+	default: return _("Fifth research goal");
+	}
+}
+
+static const char *goalShortTitle(size_t goal)
+{
+	switch (goal)
+	{
+	case 0: return _("Primary");
+	case 1: return _("Secondary");
+	case 2: return _("Third");
+	case 3: return _("Fourth");
+	default: return _("Fifth");
+	}
+}
+
+static PIELIGHT colourText() { return pal_RGBA(195, 200, 236, 255); }
+static PIELIGHT colourPanel() { return pal_RGBA(8, 7, 24, 255); }
+static PIELIGHT colourButton() { return pal_RGBA(35, 42, 102, 255); }
+static PIELIGHT colourSelected() { return pal_RGBA(79, 94, 196, 255); }
+static PIELIGHT colourEdge() { return pal_RGBA(140, 152, 221, 255); }
+static PIELIGHT colourGold() { return pal_RGBA(255, 212, 92, 255); }
 
 static void fillClipped(int x0, int y0, int x1, int y1, const WzRect &clipRect, PIELIGHT colour)
 {
@@ -381,27 +407,209 @@ static std::vector<WzString> wrapText(const WzString &text, iV_fonts font, int m
 	return lines;
 }
 
-static std::shared_ptr<W_BUTTON> makeTextButton(const char *text, const char *tip)
+
+/// Rendered text is kept for as long as it stays on the screen.
+class TextCache
 {
-	auto button = std::make_shared<W_BUTTON>();
-	button->FontID = font_regular;
-	button->setString(WzString::fromUtf8(text));
-	button->setTip(std::string(tip));
-	button->displayFunction = [](WIDGET *psWidget, UDWORD xOffset, UDWORD yOffset) {
-		auto psButton = static_cast<W_BUTTON *>(psWidget);
-		const int x0 = psButton->x() + xOffset;
-		const int y0 = psButton->y() + yOffset;
-		const bool disabled = (psButton->getState() & WBUT_DISABLE) != 0;
-		const bool highlight = !disabled && (psButton->getState() & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0;
-		pie_UniTransBoxFill(x0, y0, x0 + psButton->width(), y0 + psButton->height(), highlight ? pal_RGBA(70, 80, 150, 255) : pal_RGBA(35, 40, 85, 255));
-		iV_Box(x0, y0, x0 + psButton->width(), y0 + psButton->height(), pal_RGBA(160, 170, 220, disabled ? 60 : 200));
-		static WzText text;  // Few of these buttons exist, and the texture is only remade when the text changes.
-		text.setText(psButton->pText, psButton->FontID);
-		text.render(x0 + (psButton->width() - text.width()) / 2, y0 + (psButton->height() - text.lineSize()) / 2 - text.aboveBase(),
-		            disabled ? pal_RGBA(150, 150, 150, 255) : WZCOL_TEXT_BRIGHT);
+public:
+	/// Draws one line, with its top at y. Text that is too wide is shortened. Returns the width.
+	int draw(const WzString &string, iV_fonts font, int x, int y, PIELIGHT colour, int maxWidth = -1, const WzRect *clipRect = nullptr)
+	{
+		if (string.isEmpty() || maxWidth == 0)
+		{
+			return 0;
+		}
+		WzText &text = get(string, font, maxWidth);
+		const Vector2f position(x, y - text.aboveBase());
+		if (clipRect == nullptr)
+		{
+			text.render(position, colour);
+		}
+		else if (y < clipRect->bottom() && y + text.lineSize() > clipRect->top() && x < clipRect->right() && x + text.width() > clipRect->left())
+		{
+			text.renderClipped(position, colour, *clipRect);
+		}
+		return text.width();
+	}
+
+	int width(const WzString &string, iV_fonts font, int maxWidth = -1)
+	{
+		return string.isEmpty() ? 0 : get(string, font, maxWidth).width();
+	}
+
+	const std::vector<WzString> &wrap(const WzString &string, iV_fonts font, int maxWidth, size_t maxLines)
+	{
+		const Key key(font, maxWidth, string.toUtf8());
+		auto found = wrapped.find(key);
+		if (found == wrapped.end())
+		{
+			found = wrapped.emplace(key, wrapText(string, font, maxWidth, maxLines)).first;
+		}
+		return found->second;
+	}
+
+	void dropUnused()
+	{
+		for (auto i = entries.begin(); i != entries.end();)
+		{
+			i = realTime - i->second.lastUsed > 3000 ? entries.erase(i) : std::next(i);
+		}
+	}
+
+	void clear()
+	{
+		entries.clear();
+		wrapped.clear();
+	}
+
+private:
+	typedef std::tuple<int, int, std::string> Key;
+	struct Entry
+	{
+		WzText text;
+		uint32_t lastUsed = 0;
 	};
-	return button;
+
+	WzText &get(const WzString &string, iV_fonts font, int maxWidth)
+	{
+		Entry &entry = entries[Key(font, maxWidth, string.toUtf8())];
+		if (entry.text.getText().isEmpty())
+		{
+			entry.text.setText(maxWidth < 0 ? string : wrapText(string, font, maxWidth, 1).front(), font);
+		}
+		entry.lastUsed = realTime;
+		return entry.text;
+	}
+
+	std::map<Key, Entry> entries;
+	std::map<Key, std::vector<WzString>> wrapped;
+};
+static TextCache texts;
+
+static int lineHeight(iV_fonts font)
+{
+	return iV_GetTextLineSize(font);
 }
+
+static void drawStar(int x, int y, int size, bool filled, PIELIGHT colour)
+{
+	std::vector<glm::ivec4> lines;
+	std::array<Vector2f, 10> points;
+	for (size_t i = 0; i < points.size(); ++i)
+	{
+		const double angle = i * 3.14159265358979 / 5;
+		const double radius = i % 2 == 0 ? size / 2. : size / 4.6;
+		points[i] = Vector2f(x + size / 2. + radius * sin(angle), y + size / 2. - radius * cos(angle));
+	}
+	for (size_t i = 0; i < points.size(); ++i)
+	{
+		const Vector2f &a = points[i], &b = points[(i + 1) % points.size()];
+		lines.emplace_back(a.x, a.y, b.x, b.y);
+	}
+	if (filled)
+	{
+		// One line for each row, between the outermost crossings on either side of every gap.
+		for (int row = y; row <= y + size; ++row)
+		{
+			std::vector<float> crossings;
+			for (size_t i = 0; i < points.size(); ++i)
+			{
+				const Vector2f &a = points[i], &b = points[(i + 1) % points.size()];
+				if ((a.y <= row) != (b.y <= row))
+				{
+					crossings.push_back(a.x + (b.x - a.x) * (row - a.y) / (b.y - a.y));
+				}
+			}
+			std::sort(crossings.begin(), crossings.end());
+			for (size_t i = 0; i + 1 < crossings.size(); i += 2)
+			{
+				lines.emplace_back(crossings[i], row, crossings[i + 1] + 1, row);
+			}
+		}
+	}
+	iV_Lines(lines, colour);
+}
+
+/// A button with up to two texts, that can be shown as selected.
+class TreeButton : public W_BUTTON
+{
+public:
+	static std::shared_ptr<TreeButton> make(const std::shared_ptr<WIDGET> &parent, const WzString &text, const char *tip, const std::function<void ()> &onClick)
+	{
+		auto button = std::make_shared<TreeButton>();
+		button->FontID = font_regular;
+		button->pText = text;
+		button->setTip(std::string(tip));
+		button->addOnClickHandler([onClick](W_BUTTON &) { widgScheduleTask(onClick); });
+		parent->attach(button);
+		return button;
+	}
+
+	void setEnabled(bool enabled)
+	{
+		if (enabled != ((getState() & WBUT_DISABLE) == 0))
+		{
+			setState(enabled ? 0 : WBUT_DISABLE);
+		}
+	}
+
+	WzString heading;       ///< Small text above
+	WzString detail;        ///< On the right
+	bool selected = false;
+	bool left = false;      ///< Text on the left instead of in the middle
+	PIELIGHT edge = colourEdge();
+	PIELIGHT fill = colourButton();
+	PIELIGHT selectedFill = colourSelected();
+	PIELIGHT headingColour = colourText();
+	PIELIGHT detailColour = colourGold();
+	int star = -1;          ///< 0 and 1 draw a star instead of text
+
+protected:
+	void display(int xOffset, int yOffset) override
+	{
+		const int x0 = x() + xOffset, y0 = y() + yOffset, x1 = x0 + width(), y1 = y0 + height();
+		const bool disabled = (getState() & WBUT_DISABLE) != 0;
+		const bool highlight = !disabled && (getState() & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0;
+		if (star >= 0)
+		{
+			const int size = std::min(width(), height()) - 4;
+			drawStar(x0 + (width() - size) / 2, y0 + (height() - size) / 2, size, star == 1, star == 1 || highlight ? colourGold() : pal_RGBA(140, 147, 196, 255));
+			return;
+		}
+		pie_UniTransBoxFill(x0, y0, x1, y1, selected ? selectedFill : fill);
+		if (highlight)
+		{
+			pie_UniTransBoxFill(x0, y0, x1, y1, pal_RGBA(255, 255, 255, 40));
+		}
+		iV_Box(x0, y0, x1, y1, edge);
+		const PIELIGHT ink = disabled ? pal_RGBA(140, 143, 170, 255) : WZCOL_TEXT_BRIGHT;
+		constexpr int PADDING = 7;
+		const int available = std::max(width() - 2 * PADDING, 0);
+		const int detailWidth = texts.width(detail, font_small);
+		if (!heading.isEmpty())
+		{
+			const int top = y0 + (height() - lineHeight(font_small) - lineHeight(FontID)) / 2;
+			texts.draw(heading, font_small, x0 + PADDING, top, headingColour, std::max(available - detailWidth - 4, 0));
+			texts.draw(detail, font_small, x1 - PADDING - detailWidth, top, detailColour);
+			texts.draw(pText, FontID, x0 + PADDING, top + lineHeight(font_small), ink, available);
+			return;
+		}
+		const int textY = y0 + (height() - lineHeight(FontID)) / 2;
+		if (!detail.isEmpty())
+		{
+			texts.draw(detail, font_small, x1 - PADDING - detailWidth, y0 + (height() - lineHeight(font_small)) / 2, detailColour);
+		}
+		if (left || !detail.isEmpty())
+		{
+			texts.draw(pText, FontID, x0 + PADDING, textY, ink, std::max(available - detailWidth - 4, 0));
+		}
+		else
+		{
+			const int textWidth = texts.width(pText, FontID, width() - 4);
+			texts.draw(pText, FontID, x0 + (width() - textWidth) / 2, textY, ink, width() - 4);
+		}
+	}
+};
 
 /// The picture that is used for the topic in the research menu
 class TechIcon : public DynamicIntFancyButton
@@ -426,44 +634,201 @@ private:
 	bool highlighted = false;
 };
 
-// MARK: - The tree itself
+// MARK: - Views
 
-/// Draws the route to one topic from left to right. Drag or use the mouse wheel to move around.
-class TechTreeCanvas : public WIDGET
+/// Something that can be larger than its place on the screen. Drag or use the mouse wheel to move around.
+class ScrollingView : public WIDGET
 {
 public:
 	std::function<void (size_t topic)> onTopicClicked;
 
-	void setPath(const ResearchPath::Path &path, const TechTreeData &data, size_t target, bool resetScroll);
-	void clearPath();
-	void updateTimes(const TechTreeData &data);
+	void setData(const std::shared_ptr<const TechTreeData> &_data, bool resetScroll)
+	{
+		data = _data;
+		contentSize = arrange(resetScroll);
+		if (resetScroll)
+		{
+			scroll = startPosition();
+		}
+		clampScroll();
+	}
 
-	std::string getTip() override;
+	std::string getTip() override
+	{
+		if (dragged || !data)
+		{
+			return "";
+		}
+		const optional<Vector2i> mouse = mousePosition();
+		return mouse.has_value() ? tipAt(*mouse) : "";
+	}
+
 	bool capturesMouseDrag(WIDGET_KEY key) override
 	{
 		return key == WKEY_PRIMARY;
 	}
-	std::shared_ptr<WIDGET> findMouseTargetRecursive(W_CONTEXT *psContext, WIDGET_KEY key, bool wasPressed) override;
+
+	std::shared_ptr<WIDGET> findMouseTargetRecursive(W_CONTEXT *psContext, WIDGET_KEY key, bool wasPressed) override
+	{
+		if (key == WKEY_NONE)
+		{
+			const Vector2i wheel = getMouseWheelSpeed();
+			// The tree runs from left to right, so that is the way the wheel goes there.
+			scroll += wheelMovesSideways() ? Vector2i((wheel.x - wheel.y) * 60, 0) : Vector2i(wheel.x * 60, -wheel.y * 60);
+			clampScroll();
+		}
+		return WIDGET::findMouseTargetRecursive(psContext, key, wasPressed);
+	}
 
 protected:
-	void clicked(W_CONTEXT *psContext, WIDGET_KEY key) override;
-	void released(W_CONTEXT *psContext, WIDGET_KEY key) override;
-	void mouseDragged(WIDGET_KEY key, W_CONTEXT *psStart, W_CONTEXT *psCurrent) override;
-	void display(int xOffset, int yOffset) override;
+	virtual Vector2i arrange(bool reset) = 0;  ///< Prepares for the latest data, and returns the size of the content
+	virtual Vector2i startPosition() const { return {0, 0}; }
+	virtual void drawContent(const Vector2i &origin, const WzRect &clipRect, const optional<Vector2i> &mouse) = 0;
+	virtual optional<size_t> topicAt(const Vector2i &position) const = 0;
+	virtual std::string tipAt(const Vector2i &position) const
+	{
+		const auto topic = topicAt(position);
+		return topic.has_value() ? topicTip(*topic, *data) : "";
+	}
+	virtual bool wheelMovesSideways() const { return false; }
+
+	/// Relative to the content
+	optional<Vector2i> mousePosition() const
+	{
+		const Vector2i mouse(mouseX() - screenPosX(), mouseY() - screenPosY());
+		if (mouse.x < 0 || mouse.y < 0 || mouse.x >= width() || mouse.y >= height())
+		{
+			return nullopt;
+		}
+		return mouse + scroll;
+	}
+
+	void clampScroll()
+	{
+		// Content that is smaller than the view is centred vertically in the tree, but starts at the left.
+		scroll.x = clip(scroll.x, 0, std::max(contentSize.x - width(), 0));
+		scroll.y = contentSize.y > height() ? clip(scroll.y, 0, contentSize.y - height()) : wheelMovesSideways() ? (contentSize.y - height()) / 2 : 0;
+	}
+
 	void geometryChanged() override
 	{
+		if (data)
+		{
+			contentSize = arrange(false);
+		}
 		clampScroll();
 	}
+
+	void clicked(W_CONTEXT *, WIDGET_KEY) override
+	{
+		scrollAtDragStart = scroll;
+		dragged = false;
+	}
+
+	void mouseDragged(WIDGET_KEY, W_CONTEXT *psStart, W_CONTEXT *psCurrent) override
+	{
+		constexpr int DRAG_THRESHOLD = 5;
+		const Vector2i moved(psCurrent->mx - psStart->mx, psCurrent->my - psStart->my);
+		if (dragged || std::max(std::abs(moved.x), std::abs(moved.y)) >= DRAG_THRESHOLD)
+		{
+			dragged = true;
+			scroll = scrollAtDragStart - moved;
+			clampScroll();
+		}
+	}
+
+	void released(W_CONTEXT *, WIDGET_KEY key) override
+	{
+		const bool wasDragged = dragged;
+		dragged = false;
+		const auto mouse = mousePosition();
+		if (key == WKEY_PRIMARY && !wasDragged && data && mouse.has_value() && onTopicClicked)
+		{
+			if (const auto topic = topicAt(*mouse))
+			{
+				onTopicClicked(*topic);
+			}
+		}
+	}
+
+	void display(int xOffset, int yOffset) override
+	{
+		const WzRect clipRect(x() + xOffset, y() + yOffset, width(), height());
+		pie_UniTransBoxFill(clipRect.left(), clipRect.top(), clipRect.right(), clipRect.bottom(), colourPanel());
+		if (!data)
+		{
+			return;
+		}
+		drawContent(Vector2i(clipRect.left(), clipRect.top()) - scroll, clipRect, isMouseOverWidget() && !dragged ? mousePosition() : nullopt);
+
+		const PIELIGHT colour = pal_RGBA(140, 152, 221, 200);
+		if (contentSize.x > width())
+		{
+			const int size = std::max(width() * width() / contentSize.x, 20);
+			const int start = clipRect.left() + (width() - size) * scroll.x / (contentSize.x - width());
+			pie_UniTransBoxFill(start, clipRect.bottom() - 5, start + size, clipRect.bottom() - 1, colour);
+		}
+		if (contentSize.y > height())
+		{
+			const int size = std::max(height() * height() / contentSize.y, 20);
+			const int start = clipRect.top() + (height() - size) * scroll.y / (contentSize.y - height());
+			pie_UniTransBoxFill(clipRect.right() - 5, start, clipRect.right() - 1, start + size, colour);
+		}
+	}
+
+	std::shared_ptr<const TechTreeData> data;
+	Vector2i contentSize = {0, 0};
+	Vector2i scroll = {0, 0};
+
+private:
+	Vector2i scrollAtDragStart = {0, 0};
+	bool dragged = false;
+};
+
+/// Draws the route to the goals, or everything, from left to right.
+class TechTreeCanvas : public ScrollingView
+{
+public:
+	static constexpr std::array<int, 5> ZOOM_LEVELS = {20, 35, 50, 70, 100};  // Percent
+
+	int zoom() const { return ZOOM_LEVELS[zoomLevel]; }
+	bool canZoom(int step) const { return step < 0 ? zoomLevel > 0 : zoomLevel + 1 < ZOOM_LEVELS.size(); }
+	void setZoom(size_t level)
+	{
+		zoomLevel = std::min(level, ZOOM_LEVELS.size() - 1);
+		contentSize = scaledSize();
+	}
+	void zoomBy(int step)
+	{
+		if (!canZoom(step))
+		{
+			return;
+		}
+		// Keep the middle where it is.
+		const Vector2i middle = (scroll + Vector2i(width(), height()) / 2) * 100 / zoom();
+		setZoom(zoomLevel + step);
+		scroll = middle * zoom() / 100 - Vector2i(width(), height()) / 2;
+		clampScroll();
+	}
+	void setHighlights(const optional<std::set<size_t>> &topics) { highlights = topics; }
+
+protected:
+	Vector2i arrange(bool reset) override;
+	Vector2i startPosition() const override;
+	void drawContent(const Vector2i &origin, const WzRect &clipRect, const optional<Vector2i> &mouse) override;
+	optional<size_t> topicAt(const Vector2i &position) const override
+	{
+		const auto node = nodeAt(position);
+		return node.has_value() ? optional<size_t>(nodes[*node]->topic) : nullopt;
+	}
+	bool wheelMovesSideways() const override { return true; }
 
 private:
 	struct Node
 	{
 		size_t topic = 0;
 		size_t stage = 0;
-		TechState state = TechState::Locked;
 		Vector2i position = {0, 0};
-		std::vector<WzText> name;
-		WzText status;
 		TechIcon icon;
 	};
 	struct Link
@@ -473,100 +838,97 @@ private:
 		std::vector<Vector2f> points;
 	};
 
-	void layoutNodes(const TechTreeData &data);
-	optional<size_t> nodeAtMouse() const;
+	void layoutNodes();
+	Vector2i scaledSize() const { return fullSize * zoom() / 100; }
+	optional<size_t> nodeAt(const Vector2i &position) const;
 	void drawNode(Node &node, const Vector2i &origin, const WzRect &clipRect, bool highlighted);
-	void drawScrollBars(const WzRect &clipRect);
-	void clampScroll();
 
 	static constexpr int NODE_WIDTH = 204;
-	static constexpr int NODE_HEIGHT = 56;
+	static constexpr int NODE_HEIGHT = 60;
 	static constexpr int COLUMN_GAP = 44;
 	static constexpr int ROW_GAP = 12;
 	static constexpr int LINK_ROW_HEIGHT = 10;
 	static constexpr int MARGIN = 14;
-	static constexpr int DRAG_THRESHOLD = 5;
 
 	std::vector<std::unique_ptr<Node>> nodes;
 	std::vector<Link> links;
-	size_t targetTopic = 0;
-	Vector2i contentSize = {0, 0};
-	Vector2i scroll = {0, 0};
-	Vector2i scrollAtDragStart = {0, 0};
-	bool dragged = false;
-	WzText hint;
+	std::vector<ResearchPath::Step> shownSteps;
+	Vector2i fullSize = {0, 0};
+	size_t zoomLevel = ZOOM_LEVELS.size() - 1;
+	optional<std::set<size_t>> highlights;
 };
 
-void TechTreeCanvas::clearPath()
+constexpr std::array<int, 5> TechTreeCanvas::ZOOM_LEVELS;
+
+static ResearchPath::Path pathFor(const TechTreeData &data)
 {
-	nodes.clear();
-	links.clear();
-	contentSize = {0, 0};
-	scroll = {0, 0};
+	std::vector<size_t> targets = data.goals;
+	bool completedToo = settings.showResearched;
+	if (data.whole)
+	{
+		targets.clear();
+		for (size_t i = 0; i < data.research.topics.size(); ++i)
+		{
+			targets.push_back(i);
+		}
+	}
+	else if (!targets.empty() && data.research.topics[targets.front()].completed)
+	{
+		completedToo = true;
+	}
+	return ResearchPath::findPath(data.research.topics, targets, completedToo, {data.extras.begin(), data.extras.end()});
 }
 
-void TechTreeCanvas::setPath(const ResearchPath::Path &path, const TechTreeData &data, size_t target, bool resetScroll)
+Vector2i TechTreeCanvas::arrange(bool)
 {
-	nodes.clear();
-	links.clear();
-	targetTopic = target;
-	for (const auto &step : path.steps)
+	const auto path = pathFor(*data);
+	const bool same = path.steps.size() == shownSteps.size() && std::equal(path.steps.begin(), path.steps.end(), shownSteps.begin(), [](const ResearchPath::Step &a, const ResearchPath::Step &b) {
+		return a.topic == b.topic && a.stage == b.stage;
+	});
+	if (!same)
 	{
-		auto node = std::make_unique<Node>();
-		node->topic = step.topic;
-		node->stage = step.stage;
-		node->state = data.states[step.topic];
-		for (const auto &line : wrapText(topicName(step.topic), font_regular, NODE_WIDTH - STAT_BUTWIDTH - 16, 2))
+		shownSteps = path.steps;
+		nodes.clear();
+		links.clear();
+		for (const auto &step : path.steps)
 		{
-			node->name.emplace_back(line, font_regular);
+			auto node = std::make_unique<Node>();
+			node->topic = step.topic;
+			node->stage = step.stage;
+			nodes.push_back(std::move(node));
 		}
-		nodes.push_back(std::move(node));
+		layoutNodes();
 	}
-	layoutNodes(data);
-	updateTimes(data);
-
-	if (resetScroll)
-	{
-		// Start at the first thing that can be done about it, which is what the player needs to know.
-		int firstX = std::numeric_limits<int>::max();
-		for (const auto &node : nodes)
-		{
-			if (node->state == TechState::Ready || node->state == TechState::InProgress || node->state == TechState::NeedsStructure)
-			{
-				firstX = std::min(firstX, node->position.x);
-			}
-		}
-		if (firstX == std::numeric_limits<int>::max())
-		{
-			firstX = contentSize.x;  // Nothing left to do, so show the target.
-		}
-		scroll = {firstX - MARGIN, (contentSize.y - height()) / 2};
-	}
-	clampScroll();
+	return scaledSize();
 }
 
-void TechTreeCanvas::updateTimes(const TechTreeData &data)
+Vector2i TechTreeCanvas::startPosition() const
 {
-	const uint64_t rate = data.bestRate();
-	for (auto &node : nodes)
+	// Start at the first thing that can be done about it, which is what the player needs to know.
+	int firstX = std::numeric_limits<int>::max();
+	for (const auto &node : nodes)
 	{
-		WzString text = WzString::fromUtf8(techStateName(node->state));
-		if (rate > 0 && node->state != TechState::Researched && node->state != TechState::Unavailable)
+		const TechState state = data->research.states[node->topic];
+		if (state == TechState::Ready || state == TechState::InProgress || state == TechState::NeedsStructure)
 		{
-			const WzString time = formatResearchTime(data.topics[node->topic].remainingPoints * uint64_t(1000) / rate);
-			text = node->state == TechState::Locked ? time : text + "  " + time;
-		}
-		if (node->status.getText() != text)
-		{
-			node->status.setText(text, font_small);
+			firstX = std::min(firstX, node->position.x);
 		}
 	}
+	if (data->whole)
+	{
+		firstX = 0;
+	}
+	else if (firstX == std::numeric_limits<int>::max())
+	{
+		firstX = fullSize.x;  // Nothing left to do, so show the target.
+	}
+	return {(firstX - MARGIN) * zoom() / 100, (contentSize.y - height()) / 2};
 }
 
 /// Places the topics in columns by stage, with each topic close to the ones it is linked to.
-void TechTreeCanvas::layoutNodes(const TechTreeData &data)
+void TechTreeCanvas::layoutNodes()
 {
-	std::vector<size_t> nodeOfTopic(data.topics.size(), nodes.size());
+	std::vector<size_t> nodeOfTopic(data->research.topics.size(), nodes.size());
 	size_t columnCount = 0;
 	for (size_t i = 0; i < nodes.size(); ++i)
 	{
@@ -579,7 +941,7 @@ void TechTreeCanvas::layoutNodes(const TechTreeData &data)
 	std::vector<std::vector<bool>> ancestors(nodes.size(), std::vector<bool>(nodes.size(), false));
 	for (size_t i = 0; i < nodes.size(); ++i)
 	{
-		for (size_t topic : data.topics[nodes[i]->topic].prerequisites)
+		for (size_t topic : data->research.topics[nodes[i]->topic].prerequisites)
 		{
 			const size_t prerequisite = nodeOfTopic[topic];
 			if (prerequisite == nodes.size())
@@ -744,7 +1106,7 @@ void TechTreeCanvas::layoutNodes(const TechTreeData &data)
 	{
 		nodes[i]->position = {MARGIN + static_cast<int>(nodes[i]->stage) * (NODE_WIDTH + COLUMN_GAP), static_cast<int>(cells[i].y) - NODE_HEIGHT / 2};
 	}
-	contentSize = {static_cast<int>(columnCount) * (NODE_WIDTH + COLUMN_GAP) - COLUMN_GAP + 2 * MARGIN, static_cast<int>(bottom - top) + 2 * MARGIN};
+	fullSize = {static_cast<int>(columnCount) * (NODE_WIDTH + COLUMN_GAP) - COLUMN_GAP + 2 * MARGIN, static_cast<int>(bottom - top) + 2 * MARGIN};
 	for (size_t i = 0; i < links.size(); ++i)
 	{
 		for (size_t j = 0; j < linkCells[i].size(); ++j)
@@ -762,25 +1124,13 @@ void TechTreeCanvas::layoutNodes(const TechTreeData &data)
 	}
 }
 
-void TechTreeCanvas::clampScroll()
+optional<size_t> TechTreeCanvas::nodeAt(const Vector2i &position) const
 {
-	// Content that is smaller than the view is centred vertically, but starts at the left.
-	scroll.x = clip(scroll.x, 0, std::max(contentSize.x - width(), 0));
-	scroll.y = contentSize.y <= height() ? (contentSize.y - height()) / 2 : clip(scroll.y, 0, contentSize.y - height());
-}
-
-optional<size_t> TechTreeCanvas::nodeAtMouse() const
-{
-	const int mx = mouseX() - screenPosX();
-	const int my = mouseY() - screenPosY();
-	if (mx < 0 || my < 0 || mx >= width() || my >= height())
-	{
-		return nullopt;
-	}
+	const Vector2i unscaled = position * 100 / zoom();
 	for (size_t i = 0; i < nodes.size(); ++i)
 	{
-		const Vector2i position = nodes[i]->position - scroll;
-		if (mx >= position.x && mx < position.x + NODE_WIDTH && my >= position.y && my < position.y + NODE_HEIGHT)
+		const Vector2i corner = nodes[i]->position;
+		if (unscaled.x >= corner.x && unscaled.x < corner.x + NODE_WIDTH && unscaled.y >= corner.y && unscaled.y < corner.y + NODE_HEIGHT)
 		{
 			return i;
 		}
@@ -788,159 +1138,95 @@ optional<size_t> TechTreeCanvas::nodeAtMouse() const
 	return nullopt;
 }
 
-std::string TechTreeCanvas::getTip()
-{
-	const auto index = nodeAtMouse();
-	if (!index.has_value() || dragged || nodes[*index]->topic >= asResearch.size())
-	{
-		return "";
-	}
-	const RESEARCH &research = asResearch[nodes[*index]->topic];
-	WzString tip = topicName(nodes[*index]->topic) + "\n" + WzString::format(_("Cost: %u"), research.researchPower);
-	const WzString items = unlockedItems(research);
-	if (!items.isEmpty())
-	{
-		tip += "\n" + WzString::format(_("Unlocks: %s"), items.toUtf8().c_str());
-	}
-	const WzString missing = missingStructureText(research);
-	if (!missing.isEmpty() && nodes[*index]->state != TechState::Researched)
-	{
-		tip += "\n" + missing;
-	}
-	return tip.toUtf8();
-}
-
-std::shared_ptr<WIDGET> TechTreeCanvas::findMouseTargetRecursive(W_CONTEXT *psContext, WIDGET_KEY key, bool wasPressed)
-{
-	if (key == WKEY_NONE)
-	{
-		// The route runs from left to right, so that is the way the wheel goes.
-		scroll.x -= getMouseWheelSpeed().y * 60;
-		scroll.x += getMouseWheelSpeed().x * 60;
-		clampScroll();
-	}
-	return WIDGET::findMouseTargetRecursive(psContext, key, wasPressed);
-}
-
-void TechTreeCanvas::clicked(W_CONTEXT *, WIDGET_KEY)
-{
-	scrollAtDragStart = scroll;
-	dragged = false;
-}
-
-void TechTreeCanvas::mouseDragged(WIDGET_KEY, W_CONTEXT *psStart, W_CONTEXT *psCurrent)
-{
-	const Vector2i moved(psCurrent->mx - psStart->mx, psCurrent->my - psStart->my);
-	if (!dragged && std::max(std::abs(moved.x), std::abs(moved.y)) < DRAG_THRESHOLD)
-	{
-		return;
-	}
-	dragged = true;
-	scroll = scrollAtDragStart - moved;
-	clampScroll();
-}
-
-void TechTreeCanvas::released(W_CONTEXT *, WIDGET_KEY key)
-{
-	const bool wasDragged = dragged;
-	dragged = false;
-	const auto index = nodeAtMouse();
-	if (key == WKEY_PRIMARY && !wasDragged && index.has_value() && onTopicClicked)
-	{
-		onTopicClicked(nodes[*index]->topic);
-	}
-}
-
 void TechTreeCanvas::drawNode(Node &node, const Vector2i &origin, const WzRect &clipRect, bool highlighted)
 {
-	const int x0 = origin.x + node.position.x;
-	const int y0 = origin.y + node.position.y;
-	const int x1 = x0 + NODE_WIDTH;
-	const int y1 = y0 + NODE_HEIGHT;
+	const int x0 = origin.x + node.position.x * zoom() / 100;
+	const int y0 = origin.y + node.position.y * zoom() / 100;
+	const int x1 = x0 + NODE_WIDTH * zoom() / 100;
+	const int y1 = y0 + NODE_HEIGHT * zoom() / 100;
 	if (x1 <= clipRect.left() || x0 >= clipRect.right() || y1 <= clipRect.top() || y0 >= clipRect.bottom())
 	{
 		return;
 	}
-	const TechColours colours = techColours(node.state);
-	const bool isTarget = node.topic == targetTopic;
-	fillClipped(x0, y0, x1, y1, clipRect, colours.fill);
+	const TechState state = data->research.states[node.topic];
+	const TechColours colours = techColours(state);
+	const int goal = data->goalIndex(node.topic);
+	const bool dimmed = highlights.has_value() && highlights->count(node.topic) == 0;
+	PIELIGHT border = goal == 0 ? WZCOL_WHITE : goal > 0 ? researchGoalColour(goal) : data->extras.count(node.topic) != 0 ? researchGoalColour(-1) : colours.border;
+	PIELIGHT fill = colours.fill, ink = WZCOL_TEXT_BRIGHT;
+	if (dimmed)
+	{
+		border.byte.a = 60;
+		fill.byte.a = 60;
+		ink.byte.a = 60;
+	}
+	fillClipped(x0, y0, x1, y1, clipRect, fill);
 	if (highlighted)
 	{
 		fillClipped(x0, y0, x1, y1, clipRect, pal_RGBA(255, 255, 255, 30));
 	}
-	frameClipped(x0, y0, x1, y1, isTarget ? 3 : 1, clipRect, isTarget ? WZCOL_WHITE : colours.border);
-
-	const int iconX = x0 + 5;
-	const int iconY = y0 + (NODE_HEIGHT - STAT_BUTHEIGHT) / 2;
-	// Models can't be cut off at the edge, so they are only shown once there is room for all of it.
-	if (iconX >= clipRect.left() && iconX + STAT_BUTWIDTH <= clipRect.right() && iconY >= clipRect.top() && iconY + STAT_BUTHEIGHT <= clipRect.bottom())
+	const int thickness = goal >= 0 ? 3 : data->extras.count(node.topic) != 0 ? 2 : 1;
+	frameClipped(x0, y0, x1, y1, thickness, clipRect, border);
+	if (zoom() < 50)
 	{
-		node.icon.draw(asResearch[node.topic], iconX, iconY, highlighted);
+		return;  // Too small to read. The tooltip has the name.
 	}
 
-	const int textX = iconX + STAT_BUTWIDTH + 6;
-	int textHeight = node.status.lineSize();
-	for (auto &line : node.name)
+	int textX = x0 + 5;
+	const iV_fonts nameFont = zoom() == 100 ? font_regular : font_small;
+	if (zoom() == 100)
 	{
-		textHeight += line.lineSize();
+		const int iconX = x0 + 5;
+		const int iconY = y0 + (NODE_HEIGHT - STAT_BUTHEIGHT) / 2;
+		// Models can't be cut off at the edge, so they are only shown once there is room for all of it.
+		if (iconX >= clipRect.left() && iconX + STAT_BUTWIDTH <= clipRect.right() && iconY >= clipRect.top() && iconY + STAT_BUTHEIGHT <= clipRect.bottom())
+		{
+			node.icon.draw(asResearch[node.topic], iconX, iconY, highlighted);
+		}
+		textX = iconX + STAT_BUTWIDTH + 6;
 	}
-	int textY = y0 + (NODE_HEIGHT - textHeight) / 2;
-	for (auto &line : node.name)
+
+	WzString status = WzString::fromUtf8(techStateName(state));
+	if (state != TechState::Researched && state != TechState::Unavailable)
 	{
-		line.renderClipped(Vector2f(textX, textY - line.aboveBase()), WZCOL_TEXT_BRIGHT, clipRect);
-		textY += line.lineSize();
+		const WzString time = formatResearchTime(data->researchMs(node.topic));
+		status = state == TechState::Locked ? time : status + "  " + time;
 	}
-	node.status.renderClipped(Vector2f(textX, textY - node.status.aboveBase()), colours.border, clipRect);
+	const auto &lines = texts.wrap(researchTopicName(node.topic), nameFont, x1 - textX - 5, 2);
+	const bool showStatus = zoom() >= 70;
+	int textY = y0 + (y1 - y0 - static_cast<int>(lines.size()) * lineHeight(nameFont) - (showStatus ? lineHeight(font_small) : 0)) / 2;
+	for (const auto &line : lines)
+	{
+		texts.draw(line, nameFont, textX, textY, ink, -1, &clipRect);
+		textY += lineHeight(nameFont);
+	}
+	if (showStatus)
+	{
+		texts.draw(status, font_small, textX, textY, dimmed ? border : colours.border, x1 - textX - 5, &clipRect);
+	}
 }
 
-void TechTreeCanvas::drawScrollBars(const WzRect &clipRect)
+void TechTreeCanvas::drawContent(const Vector2i &origin, const WzRect &clipRect, const optional<Vector2i> &mouse)
 {
-	const PIELIGHT colour = pal_RGBA(170, 180, 230, 160);
-	if (contentSize.x > width())
-	{
-		const int size = std::max(width() * width() / contentSize.x, 20);
-		const int start = clipRect.left() + (width() - size) * scroll.x / (contentSize.x - width());
-		pie_UniTransBoxFill(start, clipRect.bottom() - 5, start + size, clipRect.bottom() - 1, colour);
-	}
-	if (contentSize.y > height())
-	{
-		const int size = std::max(height() * height() / contentSize.y, 20);
-		const int start = clipRect.top() + (height() - size) * scroll.y / (contentSize.y - height());
-		pie_UniTransBoxFill(clipRect.right() - 5, start, clipRect.right() - 1, start + size, colour);
-	}
-}
-
-void TechTreeCanvas::display(int xOffset, int yOffset)
-{
-	const WzRect clipRect(x() + xOffset, y() + yOffset, width(), height());
-	pie_UniTransBoxFill(clipRect.left(), clipRect.top(), clipRect.right(), clipRect.bottom(), pal_RGBA(0, 0, 0, 130));
-
-	if (nodes.empty())
-	{
-		hint.setText(WzString::fromUtf8(_("Search on the left, then pick a tech to see how to get there.")), font_regular);
-		hint.render(clipRect.left() + std::max((width() - hint.width()) / 2, 0), clipRect.top() + height() / 2, WZCOL_TEXT_MEDIUM);
-		return;
-	}
-
-	const Vector2i origin = Vector2i(clipRect.left(), clipRect.top()) - scroll;
 	const size_t noNode = std::numeric_limits<size_t>::max();
-	const size_t hovered = isMouseOverWidget() && !dragged ? nodeAtMouse().value_or(noNode) : noNode;
+	const size_t hovered = mouse.has_value() ? nodeAt(*mouse).value_or(noNode) : noNode;
+	const float scale = zoom() / 100.f;
 	std::vector<glm::ivec4> normalLines, brightLines;
 	for (const auto &link : links)
 	{
 		const bool bright = hovered != noNode && (link.from == hovered || link.to == hovered);
 		for (size_t i = 1; i < link.points.size(); ++i)
 		{
-			for (int thickness = 0; thickness < 2; ++thickness)
+			for (int thickness = 0; thickness < (bright || !data->whole ? 2 : 1); ++thickness)
 			{
 				const Vector2f offset(origin.x, origin.y + thickness);
-				addClippedLine(bright ? brightLines : normalLines, link.points[i - 1] + offset, link.points[i] + offset, clipRect);
+				addClippedLine(bright ? brightLines : normalLines, link.points[i - 1] * scale + offset, link.points[i] * scale + offset, clipRect);
 			}
 		}
 	}
 	if (!normalLines.empty())
 	{
-		iV_Lines(normalLines, pal_RGBA(140, 145, 175, hovered != noNode ? 110 : 200));
+		iV_Lines(normalLines, data->whole ? pal_RGBA(69, 72, 122, 255) : pal_RGBA(127, 131, 173, 255));
 	}
 	if (!brightLines.empty())
 	{
@@ -950,66 +1236,354 @@ void TechTreeCanvas::display(int xOffset, int yOffset)
 	{
 		drawNode(*nodes[i], origin, clipRect, hovered == i);
 	}
-	drawScrollBars(clipRect);
 }
+
+/// Lists the route in the order it is researched.
+class TechStepsView : public ScrollingView
+{
+protected:
+	Vector2i arrange(bool) override
+	{
+		const auto path = pathFor(*data);
+		std::map<size_t, uint64_t> startMs;
+		for (const auto &job : data->plan.jobs)
+		{
+			startMs.emplace(job.topic, job.startMs);  // Keeps the first
+		}
+		steps = path.steps;
+		auto key = [&](const ResearchPath::Step &step) {
+			const auto found = startMs.find(step.topic);
+			return !step.needed ? 0 : found != startMs.end() ? found->second + 2 : data->research.topics[step.topic].elsewhereMs.has_value() ? 1 : std::numeric_limits<uint64_t>::max();
+		};
+		std::stable_sort(steps.begin(), steps.end(), [&](const ResearchPath::Step &a, const ResearchPath::Step &b) { return key(a) < key(b); });
+		after.clear();
+		std::set<size_t> needed;
+		for (const auto &step : steps)
+		{
+			if (step.needed)
+			{
+				needed.insert(step.topic);
+			}
+		}
+		for (const auto &step : steps)
+		{
+			WzString names;
+			for (size_t prerequisite : data->research.topics[step.topic].prerequisites)
+			{
+				if (needed.count(prerequisite) != 0)
+				{
+					appendToList(names, researchTopicName(prerequisite));
+				}
+			}
+			after.push_back(names.isEmpty() ? names : WzString::format(_("After %s"), names.toUtf8().c_str()));
+		}
+		return {0, static_cast<int>(steps.size()) * ROW + 2 * MARGIN};
+	}
+
+	optional<size_t> topicAt(const Vector2i &position) const override
+	{
+		const int row = (position.y - MARGIN) / ROW;
+		return position.y >= MARGIN && (position.y - MARGIN) % ROW < ROW - GAP && row < static_cast<int>(steps.size()) ? optional<size_t>(steps[row].topic) : nullopt;
+	}
+
+	void drawContent(const Vector2i &origin, const WzRect &clipRect, const optional<Vector2i> &mouse) override
+	{
+		const auto hovered = mouse.has_value() ? topicAt(*mouse) : nullopt;
+		const int x0 = clipRect.left() + MARGIN, x1 = clipRect.right() - MARGIN - 4;
+		const int statusWidth = 150;
+		const int nameWidth = (x1 - x0 - 90 - statusWidth) / 2;
+		const int textTop = (ROW - GAP - lineHeight(font_regular)) / 2;
+		for (size_t i = 0; i < steps.size(); ++i)
+		{
+			const int y0 = origin.y + MARGIN + static_cast<int>(i) * ROW, y1 = y0 + ROW - GAP;
+			if (y1 <= clipRect.top() || y0 >= clipRect.bottom())
+			{
+				continue;
+			}
+			const size_t topic = steps[i].topic;
+			const TechState state = data->research.states[topic];
+			const TechColours colours = techColours(state);
+			const int goal = data->goalIndex(topic);
+			const bool extra = data->extras.count(topic) != 0;
+			fillClipped(x0, y0, x1, y1, clipRect, colours.fill);
+			if (hovered == optional<size_t>(topic))
+			{
+				fillClipped(x0, y0, x1, y1, clipRect, pal_RGBA(255, 255, 255, 30));
+			}
+			// The colour shows which goal it is for.
+			int owner = goal;
+			if (owner < 0)
+			{
+				const auto job = std::find_if(data->plan.jobs.begin(), data->plan.jobs.end(), [topic](const ResearchPath::StationJob &j) { return j.topic == topic; });
+				owner = job != data->plan.jobs.end() ? job->goal : 0;
+			}
+			frameClipped(x0, y0, x1, y1, goal >= 0 ? 3 : owner > 0 || extra ? 2 : 1, clipRect,
+			             goal == 0 ? WZCOL_WHITE : extra ? researchGoalColour(-1) : owner > 0 ? researchGoalColour(owner) : colours.border);
+
+			const WzString number = WzString::number(static_cast<int>(i) + 1);
+			texts.draw(number, font_regular, x0 + 34 - texts.width(number, font_regular), y0 + textTop, WZCOL_TEXT_BRIGHT, -1, &clipRect);
+			const uint16_t icon = asResearch[topic].iconID;
+			if (icon != NO_RESEARCH_ICON)
+			{
+				const int iconWidth = iV_GetImageWidth(IntImages, icon), iconHeight = iV_GetImageHeight(IntImages, icon);
+				const int iconY = y0 + (ROW - GAP - iconHeight) / 2;
+				if (iconY >= clipRect.top() && iconY + iconHeight <= clipRect.bottom())
+				{
+					iV_DrawImage(IntImages, icon, x0 + 60 - iconWidth / 2, iconY);
+				}
+			}
+			texts.draw(researchTopicName(topic), font_regular, x0 + 82, y0 + textTop, WZCOL_TEXT_BRIGHT, nameWidth - 10, &clipRect);
+			texts.draw(after[i], font_small, x0 + 82 + nameWidth, y0 + (ROW - GAP - lineHeight(font_small)) / 2, colourText(), nameWidth - 10, &clipRect);
+			WzString status = WzString::fromUtf8(techStateName(state));
+			if (state != TechState::Researched && state != TechState::Unavailable)
+			{
+				const WzString time = formatResearchTime(data->researchMs(topic));
+				status = state == TechState::Locked ? time : status + "  " + time;
+			}
+			texts.draw(status, font_small, x1 - 10 - texts.width(status, font_small), y0 + (ROW - GAP - lineHeight(font_small)) / 2, colours.border, -1, &clipRect);
+		}
+	}
+
+private:
+	static constexpr int MARGIN = 8;
+	static constexpr int ROW = 38;
+	static constexpr int GAP = 5;
+	std::vector<ResearchPath::Step> steps;
+	std::vector<WzString> after;
+};
+
+/// A timeline for each station: what it researches, when, and how long it waits.
+class TechStationsView : public ScrollingView
+{
+protected:
+	Vector2i arrange(bool) override
+	{
+		blocks.assign(std::max<size_t>(data->stations, 1), {});
+		waitingMs.assign(blocks.size(), 0);
+		std::set<size_t> begun;
+		std::vector<uint64_t> at(blocks.size(), 0);
+		auto wait = [&](size_t station, uint64_t until) {
+			if (until > at[station] + 1000)
+			{
+				waitingMs[station] += until - at[station];
+				Block block;
+				block.startMs = at[station];
+				block.endMs = until;
+				blocks[station].push_back(block);
+			}
+		};
+		for (const auto &job : data->plan.jobs)
+		{
+			wait(job.station, job.startMs);
+			Block block;
+			block.topic = job.topic;
+			block.goal = job.goal;
+			block.startMs = job.startMs;
+			block.endMs = job.endMs;
+			block.paused = !job.finished;
+			block.continued = !begun.insert(job.topic).second;
+			blocks[job.station].push_back(block);
+			at[job.station] = job.endMs;
+		}
+		for (size_t station = 0; station < blocks.size(); ++station)
+		{
+			wait(station, data->plan.totalMs);
+		}
+		return {0, HEADER + toY(data->plan.totalMs) + 30};
+	}
+
+	optional<size_t> topicAt(const Vector2i &position) const override
+	{
+		const Block *block = blockAt(position);
+		return block != nullptr ? block->topic : nullopt;
+	}
+
+	std::string tipAt(const Vector2i &position) const override
+	{
+		const Block *block = blockAt(position);
+		if (block == nullptr)
+		{
+			return "";
+		}
+		if (!block->topic.has_value())
+		{
+			return WzString::format(_("Waiting %s"), formatResearchTime(block->endMs - block->startMs).toUtf8().c_str()).toUtf8();
+		}
+		WzString tip = researchTopicName(*block->topic) + "\n" + WzString::format(_("%s to %s"), formatResearchTime(block->startMs).toUtf8().c_str(), formatResearchTime(block->endMs).toUtf8().c_str());
+		if (block->paused)
+		{
+			tip += WzString::fromUtf8(_(", then paused"));
+		}
+		return tip.toUtf8();
+	}
+
+	void drawContent(const Vector2i &origin, const WzRect &clipRect, const optional<Vector2i> &mouse) override
+	{
+		const WzRect body(clipRect.left(), clipRect.top() + HEADER, clipRect.width(), std::max(clipRect.height() - HEADER, 0));
+		const Block *hovered = mouse.has_value() ? blockAt(*mouse) : nullptr;
+		for (uint64_t ms = 0; ms <= data->plan.totalMs; ms += 120000)
+		{
+			const int y = origin.y + HEADER + toY(ms);
+			fillClipped(body.left(), y, body.right(), y + 1, body, pal_RGBA(29, 28, 58, 255));
+			texts.draw(formatResearchTime(ms), font_small, body.left() + 6, y + 1, pal_RGBA(163, 165, 196, 255), -1, &body);
+		}
+		for (size_t station = 0; station < blocks.size(); ++station)
+		{
+			const int x0 = clipRect.left() + columnX(station), x1 = x0 + columnWidth();
+			for (const Block &block : blocks[station])
+			{
+				const int y0 = origin.y + HEADER + toY(block.startMs), y1 = std::max(origin.y + HEADER + toY(block.endMs) - 2, y0 + 2);
+				if (y1 <= body.top() || y0 >= body.bottom())
+				{
+					continue;
+				}
+				const WzString time = formatResearchTime(block.endMs - block.startMs);
+				const bool readable = y1 - y0 >= lineHeight(font_small);
+				if (!block.topic.has_value())
+				{
+					frameClipped(x0, y0, x1, y1, 1, body, pal_RGBA(58, 60, 96, 255));
+					if (readable)
+					{
+						texts.draw(WzString::fromUtf8(_("Waiting")) + " " + time, font_small, x0 + 6, y0 + std::min((y1 - y0 - lineHeight(font_small)) / 2, 4), pal_RGBA(163, 165, 196, 255), x1 - x0 - 12, &body);
+					}
+					continue;
+				}
+				const int goal = data->goalIndex(*block.topic);
+				fillClipped(x0, y0, x1, y1, body, researchGoalFill(block.goal));
+				if (&block == hovered)
+				{
+					fillClipped(x0, y0, x1, y1, body, pal_RGBA(255, 255, 255, 40));
+				}
+				frameClipped(x0, y0, x1, y1, goal >= 0 ? 3 : 1, body, goal == 0 ? WZCOL_WHITE : researchGoalColour(block.goal));
+				if (readable)
+				{
+					WzString name = researchTopicName(*block.topic);
+					if (block.continued)
+					{
+						name += WzString::fromUtf8(_(" (continued)"));
+					}
+					const int textY = y0 + std::min((y1 - y0 - lineHeight(font_small)) / 2, 5);
+					const int timeWidth = texts.width(time, font_small);
+					texts.draw(name, font_small, x0 + 6, textY, WZCOL_TEXT_BRIGHT, std::max(x1 - x0 - timeWidth - 18, 0), &body);
+					texts.draw(time, font_small, x1 - 6 - timeWidth, textY, colourText(), -1, &body);
+				}
+			}
+		}
+		if (!data->plan.goalMs.empty() && data->plan.goalMs.front().has_value())
+		{
+			const uint64_t doneMs = *data->plan.goalMs.front();
+			const int y = origin.y + HEADER + toY(doneMs);
+			fillClipped(body.left() + 50, y, body.right() - 8, y + 2, body, colourGold());
+			const WzString text = WzString::format(_("%s done, %s"), researchTopicName(data->goals.front()).toUtf8().c_str(), formatResearchTime(doneMs).toUtf8().c_str());
+			const int textWidth = texts.width(text, font_small);
+			fillClipped(body.right() - 18 - textWidth, y + 2, body.right() - 8, y + 5 + lineHeight(font_small), body, pal_RGBA(0, 0, 0, 190));
+			texts.draw(text, font_small, body.right() - 13 - textWidth, y + 3, colourGold(), -1, &body);
+		}
+		for (size_t station = 0; station < blocks.size(); ++station)
+		{
+			const WzString name = WzString::format(_("Station %u"), static_cast<unsigned>(station + 1));
+			const int nameWidth = texts.draw(name, font_regular_bold, clipRect.left() + columnX(station), clipRect.top() + 5, WZCOL_TEXT_BRIGHT);
+			const WzString waiting = waitingMs[station] > 0 ? WzString::format(_("%s waiting"), formatResearchTime(waitingMs[station]).toUtf8().c_str()) : WzString::fromUtf8(_("Always busy"));
+			const int available = std::max(columnWidth() - nameWidth - 8, 0);
+			const int waitingWidth = texts.width(waiting, font_small, available);
+			texts.draw(waiting, font_small, clipRect.left() + columnX(station) + columnWidth() - waitingWidth, clipRect.top() + 7, colourText(), available);
+		}
+	}
+
+private:
+	struct Block
+	{
+		optional<size_t> topic;  // Otherwise the station waits
+		int goal = 0;
+		uint64_t startMs = 0;
+		uint64_t endMs = 0;
+		bool paused = false;
+		bool continued = false;
+	};
+
+	static constexpr int HEADER = 26;
+	static constexpr int LEFT = 56;
+	static constexpr int GAP = 8;
+
+	static int toY(uint64_t ms) { return static_cast<int>(ms * 3 / 4000); }
+	int columnWidth() const { return std::min((width() - LEFT - 12) / std::max(static_cast<int>(blocks.size()), 1) - GAP, 420); }
+	int columnX(size_t station) const { return LEFT + static_cast<int>(station) * (columnWidth() + GAP); }
+
+	const Block *blockAt(const Vector2i &position) const
+	{
+		if (position.y - scroll.y < HEADER)
+		{
+			return nullptr;
+		}
+		for (size_t station = 0; station < blocks.size(); ++station)
+		{
+			if (position.x < columnX(station) || position.x >= columnX(station) + columnWidth())
+			{
+				continue;
+			}
+			for (const Block &block : blocks[station])
+			{
+				if (position.y >= HEADER + toY(block.startMs) && position.y < std::max(HEADER + toY(block.endMs), HEADER + toY(block.startMs) + 2))
+				{
+					return &block;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	std::vector<std::vector<Block>> blocks;
+	std::vector<uint64_t> waitingMs;
+};
 
 // MARK: - Search results
 
 class TechListButton : public W_BUTTON
 {
 public:
-	TechListButton(size_t _topic, const std::shared_ptr<const TechTreeData> &_data)
-		: topic(_topic)
-		, data(_data)
-	{
-		FontID = font_regular;
-		setString(topicName(topic));
-		setGeometry(0, 0, 100, iV_GetTextLineSize(FontID) + 8);
-	}
+	size_t topic = 0;
+	std::shared_ptr<const std::shared_ptr<TechTreeData>> data;  // The form replaces the data now and then
 
 	std::string getTip() override
 	{
-		return (pText + "\n" + WzString::fromUtf8(techStateName(data->states[topic]))).toUtf8();
+		return topicTip(topic, **data) + "\n" + techStateName((*data)->research.states[topic]);
 	}
-
-	const size_t topic;
-	bool selected = false;
 
 protected:
-	void run(W_CONTEXT *) override
-	{
-		text.tick();
-	}
-
 	void display(int xOffset, int yOffset) override
 	{
-		const int x0 = x() + xOffset;
-		const int y0 = y() + yOffset;
-		if (selected || (getState() & WBUT_HIGHLIGHT) != 0)
+		const int x0 = x() + xOffset, y0 = y() + yOffset;
+		const int goal = (*data)->goalIndex(topic);
+		if (goal >= 0)
 		{
-			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), selected ? pal_RGBA(60, 75, 160, 255) : pal_RGBA(255, 255, 255, 45));
+			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), researchGoalFill(goal));
 		}
-		const int markSize = 8;
-		const int markY = y0 + (height() - markSize) / 2;
-		pie_UniTransBoxFill(x0 + 6, markY, x0 + 6 + markSize, markY + markSize, techColours(data->states[topic]).border);
-
-		text.setText(pText, FontID);
-		const int textX = x0 + 6 + markSize + 7;
-		const int available = width() - (textX - x0) - 4;
-		const bool truncated = text->width() > available;
-		const int shown = truncated ? available - iV_GetEllipsisWidth(FontID) - 2 : -1;
-		const int textY = y0 + (height() - text->lineSize()) / 2 - text->aboveBase();
-		const PIELIGHT colour = data->states[topic] == TechState::Unavailable ? pal_RGBA(160, 160, 160, 255) : WZCOL_TEXT_BRIGHT;
-		text->render(textX, textY, colour, 0.f, shown);
-		if (truncated)
+		if ((getState() & WBUT_HIGHLIGHT) != 0)
 		{
-			iV_DrawEllipsis(FontID, Vector2f(textX + shown + 2, textY), colour);
+			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 45));
+		}
+		constexpr int MARK = 8;
+		const int markY = y0 + (height() - MARK) / 2;
+		pie_UniTransBoxFill(x0 + 6, markY, x0 + 6 + MARK, markY + MARK, techColours((*data)->research.states[topic]).border);
+		texts.draw(researchTopicName(topic), font_regular, x0 + 21, y0 + (height() - lineHeight(font_regular)) / 2, WZCOL_TEXT_BRIGHT, width() - 23);
+	}
+};
+
+class TechListRow : public WIDGET
+{
+public:
+	std::shared_ptr<TechListButton> name;
+	std::shared_ptr<TreeButton> star;
+
+protected:
+	void geometryChanged() override
+	{
+		if (name && star)
+		{
+			name->setGeometry(0, 0, std::max(width() - 22, 0), height());
+			star->setGeometry(std::max(width() - 22, 0), 0, 22, height());
 		}
 	}
-
-private:
-	std::shared_ptr<const TechTreeData> data;
-	WzCachedText text;
 };
 
 // MARK: - The window
@@ -1026,39 +1600,76 @@ protected:
 	void geometryChanged() override;
 
 private:
+	struct TeammateRow
+	{
+		uint32_t player = 0;
+		size_t goal = 0;
+		std::shared_ptr<TreeButton> help;
+		int y = 0;
+	};
+	struct Place
+	{
+		std::vector<size_t> goals;
+		optional<size_t> viewed;
+		bool whole = false;
+	};
+
 	void initialize(const std::function<void ()> &onClose);
+	std::function<void ()> action(void (TechTreeForm::*method)());
+	template <typename Function>
+	std::function<void ()> action(const Function &function);
 	void updateResults();
-	void selectTopic(size_t topic, bool addToHistory);
+	void selectTopic(size_t topic);
+	void changeGoals(const std::vector<size_t> &goals);
+	void pickSlot(size_t slot);
+	void clearSlot(size_t slot);
+	void helpTeammate(size_t goal);
+	void setView(TechTreeView view);
+	void setStations(size_t stations);
+	void remember() { history.push_back({AutoResearch::goals(), viewed, showWhole}); }
 	void goBack();
-	void refreshPath(bool resetScroll);
-	void refreshSummary(const ResearchPath::Path &path);
-	void refreshGameState();
+	void showEverything();
+	void refresh(bool resetScroll);
+	void updateTeammates();
+	void updateTexts();
 	std::vector<size_t> searchTopics(const WzString &search) const;
+	std::shared_ptr<ScrollingView> currentView() const;
 
-	static constexpr int PADDING = 10;
-	static constexpr int LIST_WIDTH = 230;
-	static constexpr int TITLE_HEIGHT = 26;
-	static constexpr int ROW_HEIGHT = 22;
-	static constexpr uint32_t REFRESH_INTERVAL_MS = 500;
+	static constexpr int PADDING = 12;
+	static constexpr int LIST_WIDTH = 240;
+	static constexpr int BUTTON_HEIGHT = 26;
+	static constexpr int GOAL_HEIGHT = 36;
+	static constexpr int LINE = 18;
+	static constexpr uint32_t REFRESH_INTERVAL_MS = 1000;
 
-	std::shared_ptr<TechTreeData> data = std::make_shared<TechTreeData>();
-	optional<size_t> target;
-	std::vector<size_t> history;
+	std::shared_ptr<std::shared_ptr<TechTreeData>> data = std::make_shared<std::shared_ptr<TechTreeData>>(std::make_shared<TechTreeData>());
+	optional<size_t> viewed;       ///< A topic that is only being looked at, because it is researched already
+	bool showWhole = false;        ///< Everything, although there are goals
+	size_t slot = 0;               ///< The goal that is chosen next
+	std::vector<Place> history;
 	WzString shownSearch;
+	std::vector<size_t> shownGoals;
+	bool searching = false;
 	uint32_t lastRefresh = 0;
 
-	std::shared_ptr<W_LABEL> title;
-	std::shared_ptr<W_BUTTON> closeButton;
+	WzString heading, summary, allGoals, unlocks, note, downtime, resultCount;
+	PIELIGHT noteColour = WZCOL_WHITE;
+	unsigned downtimePercent = 0;
+	int goalsBottom = 0, linesTop = 0, footerY = 0, downtimeRight = 0;
+	bool showStationPicker = false;
+
+	std::array<std::shared_ptr<TreeButton>, AutoResearch::MAX_GOALS> goalButtons, goalClearButtons;
+	std::vector<TeammateRow> teammates;
 	std::shared_ptr<W_EDITBOX> searchBox;
+	std::shared_ptr<TreeButton> clearButton, allTab, favouritesTab;
 	std::shared_ptr<ScrollableListWidget> results;
-	std::vector<std::shared_ptr<TechListButton>> resultButtons;
-	std::shared_ptr<W_BUTTON> backButton;
-	std::shared_ptr<W_LABEL> targetName;
-	std::shared_ptr<W_LABEL> summary;
-	std::shared_ptr<W_LABEL> description;
-	std::shared_ptr<TechTreeCanvas> canvas;
-	std::shared_ptr<WzCheckboxButton> showResearched;
-	std::array<WzText, 6> legend;
+	std::shared_ptr<TreeButton> star, treeButton, stepsButton, stationsButton, backButton, closeButton;
+	std::array<std::shared_ptr<TreeButton>, AutoResearch::MAX_GOALS> stationButtons;
+	std::shared_ptr<TechTreeCanvas> tree;
+	std::shared_ptr<TechStepsView> steps;
+	std::shared_ptr<TechStationsView> stationsView;
+	std::shared_ptr<TreeButton> zoomOutButton, zoomInButton;
+	std::shared_ptr<WzCheckboxButton> fastest, showResearched;
 };
 
 std::shared_ptr<TechTreeForm> TechTreeForm::make(const std::function<void ()> &onClose)
@@ -1068,105 +1679,122 @@ std::shared_ptr<TechTreeForm> TechTreeForm::make(const std::function<void ()> &o
 	return widget;
 }
 
-void TechTreeForm::initialize(const std::function<void ()> &onClose)
+template <typename Function>
+std::function<void ()> TechTreeForm::action(const Function &function)
 {
 	const std::weak_ptr<TechTreeForm> weakSelf = std::static_pointer_cast<TechTreeForm>(shared_from_this());
-	*data = readTechTreeData();
-
-	auto makeLabel = [this](iV_fonts font, PIELIGHT colour) {
-		auto label = std::make_shared<W_LABEL>();
-		label->setFont(font, colour);
-		label->setCanTruncate(true);
-		attach(label);
-		return label;
+	return [weakSelf, function]() {
+		if (auto self = weakSelf.lock())
+		{
+			function(*self);
+		}
 	};
-	title = makeLabel(font_medium_bold, WZCOL_YELLOW);
-	title->setString(WzString::fromUtf8(_("Tech Tree")));
+}
 
-	attach(closeButton = makeTextButton("X", _("Close")));
-	closeButton->addOnClickHandler([onClose](W_BUTTON &) {
-		widgScheduleTask(onClose);
-	});
+std::function<void ()> TechTreeForm::action(void (TechTreeForm::*method)())
+{
+	return action([method](TechTreeForm &self) { (self.*method)(); });
+}
+
+void TechTreeForm::initialize(const std::function<void ()> &onClose)
+{
+	const auto self = shared_from_this();
+	for (size_t i = 0; i < goalButtons.size(); ++i)
+	{
+		goalButtons[i] = TreeButton::make(self, "", "", action([i](TechTreeForm &form) { form.pickSlot(i); }));
+		goalButtons[i]->heading = WzString::fromUtf8(goalTitle(i));
+		goalButtons[i]->headingColour = i == 0 ? colourText() : researchGoalColour(i);
+		goalButtons[i]->fill = pal_RGBA(23, 26, 64, 255);
+		goalButtons[i]->selectedFill = researchGoalFill(i);
+		goalClearButtons[i] = TreeButton::make(self, "X", _("Remove this goal"), action([i](TechTreeForm &form) { form.clearSlot(i); }));
+		goalClearButtons[i]->fill = pal_RGBA(23, 26, 64, 255);
+		stationButtons[i] = TreeButton::make(self, WzString::number(static_cast<int>(i) + 1), _("See how long it takes, and what each station does"), action([i](TechTreeForm &form) { form.setStations(i + 1); }));
+	}
 
 	attach(searchBox = std::make_shared<W_EDITBOX>());
-	searchBox->setBoxColours(WZCOL_MENU_BORDER, WZCOL_MENU_BORDER, WZCOL_MENU_BACKGROUND);
+	searchBox->setBoxColours(colourEdge(), colourEdge(), pal_RGBA(20, 22, 60, 255));
 	searchBox->setMaxStringSize(60);
 	searchBox->setPlaceholder(WzString::fromUtf8(_("Search, e.g. Scourge")));
-	searchBox->setOnReturnHandler([weakSelf](W_EDITBOX &) {
-		widgScheduleTask([weakSelf]() {
-			auto self = weakSelf.lock();
-			if (!self)
-			{
-				return;
-			}
-			self->updateResults();
-			if (!self->resultButtons.empty())
-			{
-				self->selectTopic(self->resultButtons.front()->topic, true);
-			}
-		});
+	const auto pickFirst = action([](TechTreeForm &form) {
+		form.updateResults();
+		if (form.results->numItems() > 0)
+		{
+			form.selectTopic(std::static_pointer_cast<TechListRow>(form.results->getItemAtIdx(0))->name->topic);
+		}
 	});
-	searchBox->setOnEscapeHandler([onClose](W_EDITBOX &) {
-		widgScheduleTask(onClose);
-	});
+	searchBox->setOnReturnHandler([pickFirst](W_EDITBOX &) { widgScheduleTask(pickFirst); });
+	searchBox->setOnEscapeHandler([onClose](W_EDITBOX &) { widgScheduleTask(onClose); });
+	clearButton = TreeButton::make(self, "X", _("Clear the search and show the whole tree"), action(&TechTreeForm::showEverything));
 
+	allTab = TreeButton::make(self, WzString::fromUtf8(_("All techs")), "", action([](TechTreeForm &form) {
+		settings.favouritesTab = false;
+		form.updateResults();
+	}));
+	favouritesTab = TreeButton::make(self, WzString::fromUtf8(_("Favourites")), _("Techs you marked with a star. They are kept for your next games."), action([](TechTreeForm &form) {
+		settings.favouritesTab = true;
+		form.updateResults();
+	}));
 	attach(results = ScrollableListWidget::make());
-	results->setBackgroundColor(pal_RGBA(0, 0, 0, 130));
+	results->setBackgroundColor(colourPanel());
 	results->setPadding({2, 2, 2, 2});
 
-	attach(backButton = makeTextButton(_("Back"), _("Go back to the tech you looked at before")));
-	backButton->addOnClickHandler([weakSelf](W_BUTTON &) {
-		widgScheduleTask([weakSelf]() {
-			if (auto self = weakSelf.lock())
-			{
-				self->goBack();
-			}
-		});
-	});
+	star = TreeButton::make(self, "", _("Favourite"), action([](TechTreeForm &form) {
+		if (!form.data->get()->goals.empty())
+		{
+			toggleFavourite(form.data->get()->goals.front());
+			form.updateResults();
+			form.updateTexts();
+		}
+	}));
+	treeButton = TreeButton::make(self, WzString::fromUtf8(_("Tree")), "", action([](TechTreeForm &form) { form.setView(TechTreeView::Tree); }));
+	stepsButton = TreeButton::make(self, WzString::fromUtf8(_("Steps")), _("Everything to research, in order"), action([](TechTreeForm &form) { form.setView(TechTreeView::Steps); }));
+	stationsButton = TreeButton::make(self, WzString::fromUtf8(_("Stations")), _("What each station researches, and when"), action([](TechTreeForm &form) { form.setView(TechTreeView::Stations); }));
+	backButton = TreeButton::make(self, WzString::fromUtf8(_("Back")), _("Go back to the tech you looked at before"), action(&TechTreeForm::goBack));
+	closeButton = TreeButton::make(self, "X", _("Close"), onClose);
 
-	targetName = makeLabel(font_medium_bold, WZCOL_TEXT_BRIGHT);
-	summary = makeLabel(font_regular, WZCOL_YELLOW);
-	description = makeLabel(font_regular, WZCOL_TEXT_MEDIUM);
-
-	attach(canvas = std::make_shared<TechTreeCanvas>());
-	canvas->onTopicClicked = [weakSelf](size_t topic) {
+	attach(tree = std::make_shared<TechTreeCanvas>());
+	attach(steps = std::make_shared<TechStepsView>());
+	attach(stationsView = std::make_shared<TechStationsView>());
+	const std::weak_ptr<TechTreeForm> weakSelf = std::static_pointer_cast<TechTreeForm>(self);
+	const auto onTopic = [weakSelf](size_t topic) {
 		widgScheduleTask([weakSelf, topic]() {
-			if (auto self = weakSelf.lock())
+			if (auto form = weakSelf.lock())
 			{
-				self->selectTopic(topic, true);
+				form->selectTopic(topic);
 			}
 		});
 	};
+	tree->onTopicClicked = onTopic;
+	steps->onTopicClicked = onTopic;
+	stationsView->onTopicClicked = onTopic;
 
-	attach(showResearched = std::make_shared<WzCheckboxButton>());
-	showResearched->FontID = font_regular;
-	showResearched->pText = WzString::fromUtf8(_("Show what I've already researched"));
-	showResearched->setIsChecked(lastShowResearched);
-	showResearched->addOnClickHandler([weakSelf](W_BUTTON &button) {
-		lastShowResearched = !lastShowResearched;
-		static_cast<WzCheckboxButton &>(button).setIsChecked(lastShowResearched);
-		widgScheduleTask([weakSelf]() {
-			if (auto self = weakSelf.lock())
-			{
-				self->refreshPath(true);
-			}
-		});
-	});
+	zoomOutButton = TreeButton::make(self, "-", _("Zoom out"), action([](TechTreeForm &form) { form.tree->zoomBy(-1); form.updateTexts(); }));
+	zoomInButton = TreeButton::make(self, "+", _("Zoom in"), action([](TechTreeForm &form) { form.tree->zoomBy(1); form.updateTexts(); }));
 
-	for (size_t i = 0; i < legend.size(); ++i)
+	auto makeCheckbox = [&](const std::function<void ()> &onClick) {
+		auto checkbox = std::make_shared<WzCheckboxButton>();
+		checkbox->FontID = font_regular;
+		checkbox->addOnClickHandler([onClick](W_BUTTON &) { widgScheduleTask(onClick); });
+		attach(checkbox);
+		return checkbox;
+	};
+	fastest = makeCheckbox(action([](TechTreeForm &form) {
+		AutoResearch::setFastestRoute(!AutoResearch::fastestRoute());
+		form.refresh(true);
+	}));
+	fastest->setTip(std::string(_("The fastest route adds upgrades that speed up research. The direct route has only the techs you need.")));
+	showResearched = makeCheckbox(action([](TechTreeForm &form) {
+		settings.showResearched = !settings.showResearched;
+		form.refresh(true);
+	}));
+	showResearched->pText = WzString::fromUtf8(_("Show researched"));
+
+	if (const size_t onAuto = std::min(AutoResearch::autoCount(), AutoResearch::MAX_GOALS))
 	{
-		legend[i].setText(WzString::fromUtf8(techStateName(static_cast<TechState>(i))), font_small);
+		settings.stations = onAuto;
 	}
-
+	refresh(true);
 	updateResults();
-	if (auto lastTarget = findTopicById(lastTargetId))
-	{
-		selectTopic(*lastTarget, false);
-	}
-	else
-	{
-		refreshPath(true);
-	}
 }
 
 void TechTreeForm::focusSearch()
@@ -1177,63 +1805,237 @@ void TechTreeForm::focusSearch()
 	searchBox->simulateClick(&context, true);
 }
 
+std::shared_ptr<ScrollingView> TechTreeForm::currentView() const
+{
+	if ((*data)->whole || settings.view == TechTreeView::Tree)
+	{
+		return tree;
+	}
+	return settings.view == TechTreeView::Steps ? std::static_pointer_cast<ScrollingView>(steps) : stationsView;
+}
+
 void TechTreeForm::geometryChanged()
 {
 	if (!showResearched)
 	{
 		return;  // Not set up yet
 	}
-	const int rightX = PADDING + LIST_WIDTH + PADDING;
-	const int rightWidth = std::max(width() - rightX - PADDING, 0);
-	const int top = PADDING + TITLE_HEIGHT;
-	const int backWidth = 60;
+	const bool compact = height() < 560;
+	const int goalHeight = compact ? 30 : GOAL_HEIGHT;
+	int y = PADDING + 28;
+	const size_t slots = std::min(AutoResearch::goals().size() + 1, AutoResearch::MAX_GOALS);
+	for (size_t i = 0; i < goalButtons.size(); ++i)
+	{
+		const bool set = i < AutoResearch::goals().size();
+		goalButtons[i]->show(i < slots);
+		goalClearButtons[i]->show(set);
+		goalButtons[i]->setGeometry(PADDING, y, LIST_WIDTH - (set ? 24 : 0), goalHeight);
+		goalClearButtons[i]->setGeometry(PADDING + LIST_WIDTH - 25, y, 25, goalHeight);
+		if (i < slots)
+		{
+			y += goalHeight + 3;
+		}
+	}
+	goalsBottom = y;
+	if (!teammates.empty())
+	{
+		y += LINE;
+		for (auto &teammate : teammates)
+		{
+			teammate.y = y;
+			teammate.help->setGeometry(PADDING + LIST_WIDTH - 50, y, 50, 21);
+			y += 23;
+		}
+	}
+	y += 4;
+	searchBox->setGeometry(PADDING, y, LIST_WIDTH - 27, 24);
+	clearButton->setGeometry(PADDING + LIST_WIDTH - 25, y, 25, 24);
+	y += 29;
+	allTab->setGeometry(PADDING, y, LIST_WIDTH / 2, 24);
+	favouritesTab->setGeometry(PADDING + LIST_WIDTH / 2 - 1, y, LIST_WIDTH / 2 + 1, 24);
+	y += 24 + LINE;
+	results->setGeometry(PADDING, y, LIST_WIDTH, std::max(height() - y - PADDING, 0));
 
-	title->setGeometry(PADDING, PADDING, LIST_WIDTH, TITLE_HEIGHT - 4);
-	closeButton->setGeometry(width() - PADDING - 20, PADDING, 20, 20);
-	searchBox->setGeometry(PADDING, top, LIST_WIDTH, ROW_HEIGHT);
-	results->setGeometry(PADDING, top + ROW_HEIGHT + 4, LIST_WIDTH, std::max(height() - top - ROW_HEIGHT - 4 - PADDING, 0));
+	const int x0 = 2 * PADDING + LIST_WIDTH;
+	const int wide = std::max(width() - x0 - PADDING, 0);
+	int right = width() - PADDING;
+	auto placeRight = [&](const std::shared_ptr<WIDGET> &widget, int buttonWidth, int gap) {
+		right -= buttonWidth;
+		widget->setGeometry(right, PADDING, buttonWidth, BUTTON_HEIGHT);
+		right -= gap;
+	};
+	placeRight(closeButton, BUTTON_HEIGHT, 6);
+	placeRight(backButton, 58, 6);
+	placeRight(stationsButton, 74, -1);
+	placeRight(stepsButton, 58, -1);
+	placeRight(treeButton, 54, 10);
+	const int headingWidth = texts.width(heading, font_medium_bold, std::max(right - x0 - 30, 0));
+	star->show(!(*data)->whole);
+	star->setGeometry(x0 + headingWidth + 6, PADDING, 24, BUTTON_HEIGHT);
 
-	targetName->setGeometry(rightX, PADDING, std::max(rightWidth - backWidth - 20 - 2 * PADDING, 0), TITLE_HEIGHT - 4);
-	backButton->setGeometry(width() - PADDING - 20 - PADDING - backWidth, PADDING, backWidth, 20);
-	summary->setGeometry(rightX, top, rightWidth, 18);
-	description->setGeometry(rightX, top + 18, rightWidth, 18);
-	const int canvasTop = top + 42;
-	const int footerHeight = ROW_HEIGHT * 2;
-	canvas->setGeometry(rightX, canvasTop, rightWidth, std::max(height() - canvasTop - footerHeight - PADDING, 0));
-	const Vector2i checkboxSize = showResearched->calculateDesiredDimensions();
-	showResearched->setGeometry(rightX, height() - PADDING - ROW_HEIGHT + 4, std::min(checkboxSize.x, rightWidth), checkboxSize.y);
+	y = PADDING + BUTTON_HEIGHT + 6;
+	linesTop = y;
+	y += LINE;
+	const int stationsLabel = texts.width(WzString::fromUtf8(_("Stations to assign")), font_regular) + 10;
+	for (size_t i = 0; i < stationButtons.size(); ++i)
+	{
+		stationButtons[i]->show(showStationPicker);
+		stationButtons[i]->setGeometry(x0 + stationsLabel + static_cast<int>(i) * 86, y + 2, 81, 26);
+	}
+	downtimeRight = x0 + stationsLabel + static_cast<int>(stationButtons.size()) * 86;
+	y += showStationPicker ? 32 : 0;
+	for (const WzString *line : {&allGoals, &unlocks, &note})
+	{
+		y += line->isEmpty() ? 0 : LINE;
+	}
+	footerY = height() - PADDING - 22;
+	const int viewHeight = std::max(footerY - 6 - y - 4, 0);
+	const auto current = currentView();
+	for (const std::shared_ptr<WIDGET> &view : {std::static_pointer_cast<WIDGET>(tree), std::static_pointer_cast<WIDGET>(steps), std::static_pointer_cast<WIDGET>(stationsView)})
+	{
+		view->show(view == std::static_pointer_cast<WIDGET>(current));
+		view->setGeometry(x0, y + 4, wide, viewHeight);
+	}
+
+	right = width() - PADDING;
+	for (const auto &checkbox : {showResearched, fastest})
+	{
+		const Vector2i size = checkbox->calculateDesiredDimensions();
+		right -= size.x;
+		checkbox->setGeometry(right, footerY + 2, size.x, size.y);
+		right -= 14;
+	}
+	fastest->show(!(*data)->whole);
+	showResearched->show(!(*data)->whole);
+	if ((*data)->whole)
+	{
+		right = width() - PADDING;
+	}
+	const bool isTree = current == std::static_pointer_cast<ScrollingView>(tree);
+	zoomInButton->show(isTree);
+	zoomOutButton->show(isTree);
+	zoomInButton->setGeometry(right - 24, footerY, 24, 22);
+	zoomOutButton->setGeometry(right - 24 - 46 - 24, footerY, 24, 22);
 }
 
 void TechTreeForm::display(int xOffset, int yOffset)
 {
-	const int x0 = x() + xOffset;
-	const int y0 = y() + yOffset;
-	pie_UniTransBoxFill(x0 - 5, y0 - 5, x0 + width() + 5, y0 + height() + 5, pal_RGBA(0, 0, 0, 60));
-	pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(10, 8, 30, 235));
-	iV_Box(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 150));
+	const int left = x() + xOffset, top = y() + yOffset;
+	pie_UniTransBoxFill(left - 5, top - 5, left + width() + 5, top + height() + 5, pal_RGBA(0, 0, 0, 76));
+	pie_UniTransBoxFill(left, top, left + width(), top + height(), pal_RGBA(16, 14, 43, 250));
+	iV_Box(left, top, left + width(), top + height(), pal_RGBA(170, 179, 238, 255));
 
-	// What the colours mean, below the tree
-	int legendX = x0 + canvas->x();
-	const int legendY = y0 + canvas->y() + canvas->height() + 6;
-	for (size_t i = 0; i < legend.size(); ++i)
+	texts.draw(WzString::fromUtf8(_("Tech Tree")), font_medium_bold, left + PADDING, top + PADDING, colourGold());
+	if (!teammates.empty())
 	{
-		const TechColours colours = techColours(static_cast<TechState>(i));
-		pie_UniTransBoxFill(legendX, legendY, legendX + 10, legendY + 10, colours.border);
-		legend[i].render(legendX + 14, legendY + (10 - legend[i].lineSize()) / 2 - legend[i].aboveBase(), WZCOL_TEXT_MEDIUM);
-		legendX += 14 + legend[i].width() + 14;
+		texts.draw(WzString::fromUtf8(_("Teammates' goals")), font_small, left + PADDING, top + goalsBottom + 2, colourText());
+		for (const auto &teammate : teammates)
+		{
+			const int y0 = top + teammate.y;
+			pie_UniTransBoxFill(left + PADDING, y0, left + PADDING + LIST_WIDTH - 50, y0 + 21, pal_RGBA(23, 26, 64, 255));
+			pie_UniTransBoxFill(left + PADDING, y0, left + PADDING + 3, y0 + 21, pal_GetTeamColour(NetPlay.players[teammate.player].colour));
+			const int textY = y0 + (21 - lineHeight(font_small)) / 2;
+			const int nameWidth = texts.draw(WzString::fromUtf8(getPlayerName(teammate.player)), font_small, left + PADDING + 8, textY, pal_RGBA(169, 176, 220, 255), 70);
+			texts.draw(researchTopicName(teammate.goal), font_small, left + PADDING + 14 + nameWidth, textY, WZCOL_TEXT_BRIGHT, LIST_WIDTH - 50 - 20 - nameWidth);
+		}
+	}
+	texts.draw(resultCount, font_small, left + PADDING, top + results->y() - LINE + 3, colourText());
+
+	const int x0 = left + 2 * PADDING + LIST_WIDTH;
+	const int wide = width() - 3 * PADDING - LIST_WIDTH;
+	texts.draw(heading, font_medium_bold, x0, top + PADDING + (BUTTON_HEIGHT - lineHeight(font_medium_bold)) / 2, WZCOL_TEXT_BRIGHT, std::max(treeButton->x() - (2 * PADDING + LIST_WIDTH) - 40, 0));
+	int y0 = top + linesTop;
+	texts.draw(summary, font_regular, x0, y0, colourGold(), wide);
+	y0 += LINE;
+	if (showStationPicker)
+	{
+		texts.draw(WzString::fromUtf8(_("Stations to assign")), font_regular, x0, y0 + 2 + (26 - lineHeight(font_regular)) / 2, WZCOL_TEXT_BRIGHT);
+		const int available = left + width() - PADDING - (left + downtimeRight) - 10;
+		const WzString percent = WzString::format("%u%%", downtimePercent);
+		const PIELIGHT colour = downtimePercent >= 30 ? researchGoalColour(1) : downtimePercent >= 10 ? colourGold() : techColours(TechState::Researched).border;
+		const int numberWidth = texts.width(downtime, font_regular_bold) + 6 + texts.width(percent, font_small);
+		const int labelWidth = texts.width(WzString::fromUtf8(_("Station downtime")), font_regular) + 8;
+		if (available >= numberWidth)
+		{
+			int x1 = left + width() - PADDING - numberWidth;
+			const int textY = y0 + 2 + (26 - lineHeight(font_regular)) / 2;
+			if (available >= numberWidth + labelWidth)
+			{
+				texts.draw(WzString::fromUtf8(_("Station downtime")), font_regular, x1 - labelWidth, textY, WZCOL_TEXT_BRIGHT);
+			}
+			x1 += texts.draw(downtime, font_regular_bold, x1, textY, colour) + 6;
+			texts.draw(percent, font_small, x1, textY + 2, colour);
+		}
+		y0 += 32;
+	}
+	for (const auto &line : {std::make_pair(&allGoals, researchGoalColour(1)), std::make_pair(&unlocks, colourText()), std::make_pair(&note, noteColour)})
+	{
+		if (!line.first->isEmpty())
+		{
+			texts.draw(*line.first, font_regular, x0, y0, line.second, wide);
+			y0 += LINE;
+		}
+	}
+
+	// What the colours mean
+	int legendX = x0;
+	const int legendY = top + footerY + 6;
+	const int legendEnd = left + (zoomOutButton->visible() ? zoomOutButton->x() : (*data)->whole ? width() : fastest->x()) - 8;
+	auto legend = [&](const char *name, PIELIGHT colour) {
+		const WzString text = WzString::fromUtf8(name);
+		const int needed = 14 + texts.width(text, font_small);
+		if (legendX + needed > legendEnd)
+		{
+			return;
+		}
+		pie_UniTransBoxFill(legendX, legendY, legendX + 10, legendY + 10, colour);
+		texts.draw(text, font_small, legendX + 14, legendY + (10 - lineHeight(font_small)) / 2, colourText());
+		legendX += needed + 12;
+	};
+	if (stationsView->visible())
+	{
+		for (size_t i = 0; i < (*data)->goals.size(); ++i)
+		{
+			legend(goalShortTitle(i), researchGoalColour(i));
+		}
+	}
+	else
+	{
+		const auto &states = (*data)->research.states;
+		for (int i = 0; i <= static_cast<int>(TechState::Unavailable); ++i)
+		{
+			const TechState state = static_cast<TechState>(i);
+			if ((state != TechState::NeedsStructure && state != TechState::Unavailable) || std::find(states.begin(), states.end(), state) != states.end())
+			{
+				legend(techStateName(state), techColours(state).border);
+			}
+		}
+	}
+	if (!(*data)->extras.empty())
+	{
+		legend(_("Extra, for speed"), researchGoalColour(-1));
+	}
+	if (zoomInButton->visible())
+	{
+		const WzString text = WzString::format("%d%%", tree->zoom());
+		texts.draw(text, font_small, left + zoomInButton->x() - 23 - texts.width(text, font_small) / 2, top + footerY + (22 - lineHeight(font_small)) / 2, WZCOL_TEXT_BRIGHT);
 	}
 }
 
 void TechTreeForm::run(W_CONTEXT *)
 {
+	texts.dropUnused();
 	if (searchBox->getString() != shownSearch)
 	{
+		if (searchBox->getString().isEmpty() && searching && slot == 0)
+		{
+			showEverything();
+		}
 		updateResults();
 	}
 	if (realTime - lastRefresh >= REFRESH_INTERVAL_MS)
 	{
-		lastRefresh = realTime;
-		refreshGameState();
+		refresh(false);
 	}
 }
 
@@ -1262,7 +2064,7 @@ std::vector<size_t> TechTreeForm::searchTopics(const WzString &search) const
 	std::vector<Match> matches;
 	for (size_t i = 0; i < asResearch.size(); ++i)
 	{
-		const WzString name = topicName(i).toLower();
+		const WzString name = researchTopicName(i).toLower();
 		int rank = 0;
 		if (!words.empty())
 		{
@@ -1296,144 +2098,403 @@ std::vector<size_t> TechTreeForm::searchTopics(const WzString &search) const
 	return topics;
 }
 
+
 void TechTreeForm::updateResults()
 {
-	const std::weak_ptr<TechTreeForm> weakSelf = std::static_pointer_cast<TechTreeForm>(shared_from_this());
 	shownSearch = searchBox->getString();
-	results->clear();
-	resultButtons.clear();
-	for (size_t topic : searchTopics(shownSearch))
+	searching = !shownSearch.isEmpty();
+	auto found = searchTopics(shownSearch);
+	if (searching)
 	{
-		auto button = std::make_shared<TechListButton>(topic, data);
-		button->selected = target == optional<size_t>(topic);
-		button->addOnClickHandler([weakSelf, topic](W_BUTTON &) {
-			widgScheduleTask([weakSelf, topic]() {
-				if (auto self = weakSelf.lock())
-				{
-					self->selectTopic(topic, true);
-				}
-			});
-		});
-		results->addItem(button);
-		resultButtons.push_back(button);
+		tree->setHighlights((*data)->whole ? optional<std::set<size_t>>(std::set<size_t>(found.begin(), found.end())) : nullopt);
 	}
-	results->setScrollPosition(0);
+	else
+	{
+		tree->setHighlights(nullopt);
+	}
+	if (settings.favouritesTab)
+	{
+		found.erase(std::remove_if(found.begin(), found.end(), [](size_t topic) { return !isFavourite(topic); }), found.end());
+	}
+	const uint16_t position = results->getScrollPosition();
+	const bool sameLength = results->numItems() == found.size();
+	results->clear();
+	for (size_t topic : found)
+	{
+		auto row = std::make_shared<TechListRow>();
+		row->attach(row->name = std::make_shared<TechListButton>());
+		row->name->topic = topic;
+		row->name->data = data;
+		const auto select = action([topic](TechTreeForm &form) { form.selectTopic(topic); });
+		row->name->addOnClickHandler([select](W_BUTTON &) { widgScheduleTask(select); });
+		row->star = TreeButton::make(row, "", _("Favourite"), action([topic](TechTreeForm &form) {
+			toggleFavourite(topic);
+			form.updateResults();
+			form.updateTexts();
+		}));
+		row->star->star = isFavourite(topic) ? 1 : 0;
+		row->setGeometry(0, 0, LIST_WIDTH, iV_GetTextLineSize(font_regular) + 7);
+		results->addItem(row);
+	}
+	results->setScrollPosition(sameLength ? position : 0);
+	const unsigned count = static_cast<unsigned>(found.size());
+	resultCount = settings.favouritesTab && found.empty() ? WzString::fromUtf8(_("Click the star beside a tech to keep it here"))
+	                                                       : WzString::format(ngettext("%u tech", "%u techs", count), count);
+	allTab->selected = !settings.favouritesTab;
+	favouritesTab->selected = settings.favouritesTab;
 }
 
-void TechTreeForm::selectTopic(size_t topic, bool addToHistory)
+void TechTreeForm::changeGoals(const std::vector<size_t> &goals)
 {
-	if (target == optional<size_t>(topic) || topic >= asResearch.size())
+	AutoResearch::setGoals(goals);
+	viewed.reset();
+	showWhole = false;
+	refresh(true);
+	updateResults();
+}
+
+void TechTreeForm::selectTopic(size_t topic)
+{
+	if (topic >= asResearch.size())
 	{
 		return;
 	}
-	if (addToHistory && target.has_value())
+	std::vector<size_t> goals = AutoResearch::goals();
+	if ((*data)->research.topics[topic].completed)
 	{
-		history.push_back(*target);
+		// Nothing to aim for, but the player may want to see where it came from.
+		if (viewed != optional<size_t>(topic))
+		{
+			remember();
+			viewed = topic;
+			showWhole = false;
+			refresh(true);
+			updateResults();
+		}
+		return;
 	}
-	target = topic;
-	lastTargetId = asResearch[topic].id;
-	for (auto &button : resultButtons)
+	const auto found = std::find(goals.begin(), goals.end(), topic);
+	if (slot > 0)
 	{
-		button->selected = button->topic == topic;
+		if (found != goals.end())
+		{
+			return;
+		}
+		remember();
+		if (slot < goals.size())
+		{
+			goals[slot] = topic;
+		}
+		else
+		{
+			goals.push_back(topic);
+		}
+		changeGoals(goals);
+		return;
 	}
-	refreshPath(true);
+	if (found == goals.begin() && found != goals.end() && !viewed.has_value() && !(*data)->whole)
+	{
+		return;
+	}
+	remember();
+	if (found != goals.end())
+	{
+		goals.erase(found);
+	}
+	else if (!goals.empty())
+	{
+		goals.erase(goals.begin());
+	}
+	goals.insert(goals.begin(), topic);
+	changeGoals(goals);
+}
+
+void TechTreeForm::pickSlot(size_t newSlot)
+{
+	const bool set = newSlot < AutoResearch::goals().size();
+	slot = newSlot == slot && !showWhole && !viewed.has_value() ? 0 : newSlot;
+	viewed.reset();
+	showWhole = false;
+	if (!set && !searchBox->getString().isEmpty())
+	{
+		searchBox->setString("");
+		searching = false;  // Only to start a new search, so the tree stays where it is.
+	}
+	refresh(true);
+	updateResults();
+}
+
+void TechTreeForm::clearSlot(size_t cleared)
+{
+	std::vector<size_t> goals = AutoResearch::goals();
+	if (cleared < goals.size())
+	{
+		remember();
+		goals.erase(goals.begin() + cleared);
+		slot = 0;
+		changeGoals(goals);
+	}
+}
+
+void TechTreeForm::helpTeammate(size_t goal)
+{
+	std::vector<size_t> goals = AutoResearch::goals();
+	if (goals.size() < AutoResearch::MAX_GOALS && std::find(goals.begin(), goals.end(), goal) == goals.end())
+	{
+		remember();
+		goals.push_back(goal);
+		slot = 0;
+		changeGoals(goals);
+	}
+}
+
+void TechTreeForm::setView(TechTreeView view)
+{
+	settings.view = view;
+	saveSettings();
+	refresh(true);
+}
+
+void TechTreeForm::setStations(size_t stations)
+{
+	settings.stations = stations;
+	setView(TechTreeView::Stations);
+}
+
+/// Shows the whole tree, without giving up the goals.
+void TechTreeForm::showEverything()
+{
+	searchBox->setString("");
+	searching = false;
+	if (slot == 0 && !(*data)->whole)
+	{
+		remember();
+		showWhole = true;
+		viewed.reset();
+	}
+	refresh(true);
+	updateResults();
 }
 
 void TechTreeForm::goBack()
 {
-	if (!history.empty())
+	if (history.empty())
 	{
-		const size_t previous = history.back();
-		history.pop_back();
-		selectTopic(previous, false);
-	}
-}
-
-void TechTreeForm::refreshPath(bool resetScroll)
-{
-	backButton->setState(history.empty() ? WBUT_DISABLE : 0);
-	if (!target.has_value())
-	{
-		canvas->clearPath();
-		targetName->setString("");
-		summary->setString("");
-		description->setString("");
 		return;
 	}
-	const RESEARCH &research = asResearch[*target];
-	targetName->setString(topicName(*target));
-	const WzString text = describeTopic(research);
-	description->setString(text);
-	description->setTip(text.toUtf8());
-
-	const bool includeResearched = lastShowResearched || data->topics[*target].completed;
-	const auto path = ResearchPath::findPath(data->topics, *target, includeResearched);
-	canvas->setPath(path, *data, *target, resetScroll);
-	refreshSummary(path);
+	const Place place = history.back();
+	history.pop_back();
+	slot = 0;
+	changeGoals(place.goals);
+	viewed = place.viewed;
+	showWhole = place.whole;
+	refresh(true);
 }
 
-void TechTreeForm::refreshSummary(const ResearchPath::Path &path)
+void TechTreeForm::updateTeammates()
 {
-	WzString text;
-	if (data->topics[*target].completed)
+	const auto latest = AutoResearch::teammateGoals();
+	std::vector<std::pair<uint32_t, size_t>> wanted;
+	for (const auto &teammate : latest)
 	{
-		text = WzString::fromUtf8(_("You have already researched this."));
+		wanted.emplace_back(teammate.player, teammate.goals.front());
 	}
-	else if (!path.reachable())
+	if (wanted.size() > 4)
 	{
-		WzString names;
-		for (size_t topic : path.blockedTopics)
+		wanted.resize(4);  // The search needs room as well
+	}
+	const bool same = wanted.size() == teammates.size() && std::equal(wanted.begin(), wanted.end(), teammates.begin(), [](const std::pair<uint32_t, size_t> &a, const TeammateRow &b) {
+		return a.first == b.player && a.second == b.goal;
+	});
+	if (!same)
+	{
+		for (const auto &teammate : teammates)
 		{
-			appendToList(names, topicName(topic));
+			detach(teammate.help);
 		}
-		text = WzString::format(_("Out of reach: %s can't be researched in this game."), names.toUtf8().c_str());
+		teammates.clear();
+		for (const auto &teammate : wanted)
+		{
+			TeammateRow row;
+			row.player = teammate.first;
+			row.goal = teammate.second;
+			const size_t goal = row.goal;
+			row.help = TreeButton::make(shared_from_this(), "", _("Add this to your own goals"), action([goal](TechTreeForm &form) { form.helpTeammate(goal); }));
+			row.help->FontID = font_small;
+			teammates.push_back(row);
+		}
+	}
+	const auto &goals = AutoResearch::goals();
+	for (const auto &teammate : teammates)
+	{
+		const bool done = (*data)->research.topics[teammate.goal].completed;
+		const bool added = std::find(goals.begin(), goals.end(), teammate.goal) != goals.end();
+		teammate.help->pText = WzString::fromUtf8(done ? _("Done") : added ? _("Added") : _("Help"));
+		teammate.help->setEnabled(!done && !added && goals.size() < AutoResearch::MAX_GOALS);
+	}
+}
+
+void TechTreeForm::refresh(bool resetScroll)
+{
+	lastRefresh = realTime;
+	const auto &goals = AutoResearch::goals();
+	auto latest = std::make_shared<TechTreeData>();
+	latest->research = readResearch();
+	if (latest->research.topics.empty())
+	{
+		return;
+	}
+	if (goals != shownGoals)
+	{
+		resetScroll = true;
+		shownGoals = goals;
+	}
+	if (slot > goals.size() || slot >= AutoResearch::MAX_GOALS)
+	{
+		slot = 0;
+	}
+	latest->whole = !viewed.has_value() && (showWhole || goals.empty());
+	latest->stations = std::max<size_t>(settings.stations, 1);
+	if (viewed.has_value())
+	{
+		latest->goals = {*viewed};
 	}
 	else
 	{
-		text = WzString::format(ngettext("%u tech to go", "%u techs to go", static_cast<unsigned long>(path.neededCount)), static_cast<unsigned>(path.neededCount));
-		text += ", " + WzString::format(_("%u power"), static_cast<unsigned>(path.neededPower));
-		const auto schedule = ResearchPath::schedulePath(data->topics, path, data->facilityRates);
-		text += ". ";
-		if (schedule.valid)
+		latest->goals = goals;
+	}
+	latest->plan = latest->research.plan(latest->goals, latest->stations, AutoResearch::fastestRoute());
+	latest->extras.insert(latest->plan.extraTopics.begin(), latest->plan.extraTopics.end());
+	const bool wasWhole = (*data)->whole;
+	*data = latest;
+	if (resetScroll || wasWhole != latest->whole)
+	{
+		resetScroll = true;
+		tree->setZoom(latest->whole ? 2 : TechTreeCanvas::ZOOM_LEVELS.size() - 1);
+	}
+	updateTeammates();
+	updateTexts();
+	tree->setData(latest, resetScroll);
+	steps->setData(latest, resetScroll);
+	stationsView->setData(latest, resetScroll);
+}
+
+static WzString formatNumber(uint64_t number)
+{
+	return WzString::format("%u", static_cast<unsigned>(number));
+}
+
+void TechTreeForm::updateTexts()
+{
+	const TechTreeData &now = **data;
+	const auto &goals = AutoResearch::goals();
+	const auto &topics = now.research.topics;
+	summary = allGoals = unlocks = note = "";
+	showStationPicker = false;
+
+	// Finish times of the player's own goals, also while looking at something else.
+	const auto ownPlan = now.goals == goals ? now.plan : now.research.plan(goals, now.stations, AutoResearch::fastestRoute());
+	for (size_t i = 0; i < goalButtons.size(); ++i)
+	{
+		auto &button = *goalButtons[i];
+		const bool set = i < goals.size();
+		button.selected = i == slot && !showWhole && !viewed.has_value();
+		button.edge = button.selected ? researchGoalColour(i) : pal_RGBA(74, 77, 120, 255);
+		goalClearButtons[i]->edge = button.edge;
+		button.pText = set ? researchTopicName(goals[i]) : WzString::fromUtf8(button.selected || i == 0 ? _("Click any tech") : _("Add a goal"));
+		button.detail = set && ownPlan.goalMs[i].has_value() ? formatResearchTime(*ownPlan.goalMs[i]) : WzString();
+	}
+
+	if (now.whole)
+	{
+		heading = WzString::fromUtf8(_("Whole tech tree"));
+		const unsigned researched = static_cast<unsigned>(std::count_if(topics.begin(), topics.end(), [](const ResearchPath::Topic &topic) { return topic.completed; }));
+		summary = WzString::format(_("%u techs, %u researched"), static_cast<unsigned>(topics.size()), researched);
+		unlocks = WzString::fromUtf8(_("Click any tech to make it your primary research goal."));
+	}
+	else
+	{
+		const size_t target = now.goals.front();
+		heading = researchTopicName(target);
+		star->star = isFavourite(target) ? 1 : 0;
+		unlocks = describeTopic(asResearch[target]);
+		const auto path = ResearchPath::findPath(topics, {target}, false);
+		if (topics[target].completed)
 		{
-			const unsigned facilities = static_cast<unsigned>(data->facilityRates.size());
-			text += WzString::format(ngettext("About %s with your %u research facility.", "About %s with your %u research facilities.", facilities),
-			                         formatResearchTime(schedule.totalMs).toUtf8().c_str(), facilities);
+			summary = WzString::fromUtf8(_("You have already researched this."));
+		}
+		else if (!path.reachable())
+		{
+			WzString names;
+			for (size_t topic : path.blockedTopics)
+			{
+				appendToList(names, researchTopicName(topic));
+			}
+			summary = WzString::format(_("Out of reach: %s can't be researched in this game."), names.toUtf8().c_str());
 		}
 		else
 		{
-			text += WzString::fromUtf8(_("Build a research facility to start."));
+			showStationPicker = true;
+			const bool fast = AutoResearch::fastestRoute();
+			for (size_t i = 0; i < stationButtons.size(); ++i)
+			{
+				const auto plan = now.research.plan({target}, i + 1, fast);
+				stationButtons[i]->detail = plan.goalMs.front().has_value() ? formatResearchTime(*plan.goalMs.front()) : WzString();
+				stationButtons[i]->selected = i + 1 == now.stations;
+			}
+			const auto quickest = now.research.plan({target}, now.stations, true);
+			uint64_t extraPower = 0;
+			for (size_t topic : quickest.extraTopics)
+			{
+				extraPower += topics[topic].power;
+			}
+			const uint64_t ms = fast ? quickest.goalMs.front().value_or(0) : now.plan.goalMs.front().value_or(0);
+			const unsigned count = static_cast<unsigned>(path.neededCount + (fast ? quickest.extraTopics.size() : 0));
+			summary = WzString::format(ngettext("%u tech to go", "%u techs to go", count), count)
+				+ ", " + WzString::format(_("%u power"), static_cast<unsigned>(path.neededPower + (fast ? extraPower : 0))) + ". "
+				+ WzString::format(ngettext("About %s with %u station, if you have enough power.", "About %s with %u stations, if you have enough power.", static_cast<unsigned long>(now.stations)),
+				                   formatResearchTime(ms).toUtf8().c_str(), static_cast<unsigned>(now.stations));
+
+			const unsigned extraCount = static_cast<unsigned>(quickest.extraTopics.size());
+			const std::string saved = formatResearchTime(quickest.savedFirstGoalMs).toUtf8(), cost = formatNumber(extraPower).toUtf8();
+			noteColour = researchGoalColour(-1);
+			note = extraCount == 0 ? WzString::fromUtf8(_("The direct route is also the fastest."))
+				: fast ? WzString::format(ngettext("Fastest route: %u extra tech to speed up research. Saves %s, costs %s more power.", "Fastest route: %u extra techs to speed up research. Saves %s, costs %s more power.", extraCount), extraCount, saved.c_str(), cost.c_str())
+				: WzString::format(_("Direct route: only the techs you need. The fastest route saves %s for %s more power."), saved.c_str(), cost.c_str());
+
+			for (const auto &step : path.steps)
+			{
+				if (step.needed && now.research.states[step.topic] == TechState::NeedsStructure)
+				{
+					noteColour = techColours(TechState::NeedsStructure).border;
+					note = WzString::format(_("%s needs a building first: %s"), researchTopicName(step.topic).toUtf8().c_str(), missingResearchStructuresText(asResearch[step.topic]).toUtf8().c_str());
+					break;
+				}
+			}
+			if (now.goals.size() > 1)
+			{
+				const auto all = ResearchPath::findPath(topics, now.goals, false, now.plan.extraTopics);
+				allGoals = WzString::format(_("All %u goals: %u techs, %u power, done in %s. Lower goals only use idle stations."), static_cast<unsigned>(now.goals.size()),
+				                            static_cast<unsigned>(all.neededCount), static_cast<unsigned>(all.neededPower), formatResearchTime(now.plan.totalMs).toUtf8().c_str());
+			}
+			downtime = formatResearchTime(now.plan.downtimeMs);
+			const uint64_t whole = now.plan.totalMs * now.stations;
+			downtimePercent = whole > 0 ? static_cast<unsigned>((now.plan.downtimeMs * 100 + whole / 2) / whole) : 0;
 		}
 	}
-	if (summary->getString() != text)
-	{
-		summary->setString(text);
-	}
-}
 
-void TechTreeForm::refreshGameState()
-{
-	TechTreeData latest = readTechTreeData();
-	const bool sizeChanged = latest.topics.size() != data->topics.size();
-	const bool statesChanged = latest.states != data->states;
-	*data = std::move(latest);  // The result buttons share this
-	if (sizeChanged)
-	{
-		// Different research was loaded, so nothing that was shown is valid any more.
-		history.clear();
-		target.reset();
-		updateResults();
-		refreshPath(true);
-	}
-	else if (statesChanged)
-	{
-		refreshPath(false);
-	}
-	else if (target.has_value())
-	{
-		canvas->updateTimes(*data);
-		refreshSummary(ResearchPath::findPath(data->topics, *target, false));
-	}
+	fastest->pText = WzString::fromUtf8(AutoResearch::fastestRoute() ? _("Fastest route") : _("Direct route"));
+	fastest->setIsChecked(AutoResearch::fastestRoute());
+	showResearched->setIsChecked(settings.showResearched);
+	treeButton->selected = now.whole || settings.view == TechTreeView::Tree;
+	stepsButton->selected = !now.whole && settings.view == TechTreeView::Steps;
+	stationsButton->selected = !now.whole && settings.view == TechTreeView::Stations;
+	stepsButton->setEnabled(!now.whole);
+	stationsButton->setEnabled(!now.whole);
+	backButton->setEnabled(!history.empty());
+	zoomInButton->setEnabled(tree->canZoom(1));
+	zoomOutButton->setEnabled(tree->canZoom(-1));
+	geometryChanged();
 }
 
 // MARK: - Screen
@@ -1468,8 +2529,8 @@ protected:
 	{
 		if (form)
 		{
-			const int formWidth = std::min(width() - 20, 1200);
-			const int formHeight = std::min(height() - 20, 760);
+			const int formWidth = std::min(width() - 20, 1220);
+			const int formHeight = std::min(height() - 40, 780);
 			form->setGeometry((width() - formWidth) / 2, (height() - formHeight) / 2, formWidth, formHeight);
 		}
 	}
@@ -1568,6 +2629,11 @@ void TechTreeScreen::unpauseGame()
 	}
 }
 
+bool techTreeScreenIsOpen()
+{
+	return psCurrentTechTreeScreen != nullptr;
+}
+
 void toggleTechTreeScreen()
 {
 	if (psCurrentTechTreeScreen)
@@ -1575,10 +2641,11 @@ void toggleTechTreeScreen()
 		closeTechTreeScreen();
 		return;
 	}
-	if (asResearch.empty())
+	if (asResearch.empty() || selectedPlayer >= MAX_PLAYERS)
 	{
 		return;
 	}
+	loadSettings();
 	psCurrentTechTreeScreen = TechTreeScreen::make();
 	widgRegisterOverlayScreenOnTopOfScreen(psCurrentTechTreeScreen, psWScreen);
 	psCurrentTechTreeScreen->pauseGameIfPossible();
@@ -1596,4 +2663,6 @@ void closeTechTreeScreen()
 	screen->setFocus(nullptr);
 	widgRemoveOverlayScreen(screen);
 	screen->unpauseGame();
+	texts.clear();
+	AutoResearch::applyNow();
 }

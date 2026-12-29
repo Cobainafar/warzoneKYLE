@@ -32,6 +32,7 @@
 #include "objects.h"
 #include "lib/gamelib/gtime.h"
 #include "research.h"
+#include "autoresearch.h"
 #include "message.h"
 #include "lib/sound/audio.h"
 #include "lib/sound/audio_id.h"
@@ -1295,6 +1296,7 @@ bool ResearchShutDown()
 /*This function is called when a game finishes*/
 void ResearchRelease()
 {
+	AutoResearch::reset();
 	asResearch.clear();
 	researchUpgradeCalcMode = nullopt;
 	resCategories.clear();

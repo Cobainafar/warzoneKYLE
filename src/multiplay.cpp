@@ -75,6 +75,7 @@
 #include "multijoin.h"								// player management stuff.
 #include "multirecv.h"								// incoming messages stuff
 #include "multistat.h"
+#include "autoresearch.h"
 #include "multigifts.h"								// gifts and alliances.
 #include "multiint.h"
 #include "cheat.h"
@@ -1504,6 +1505,9 @@ bool recvMessage()
 				break;
 			case NET_TEAM_STRATEGY:
 				recvStrategyPlanUpdate(queue);
+				break;
+			case NET_RESEARCH_GOALS:
+				AutoResearch::receiveTeamGoals(queue);
 				break;
 			case NET_QUICK_CHAT_MSG:
 				recvQuickChat(queue);

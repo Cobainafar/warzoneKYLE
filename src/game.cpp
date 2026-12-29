@@ -56,6 +56,7 @@
 #include "order.h"
 #include "action.h"
 #include "research.h"
+#include "autoresearch.h"
 #include "power.h"
 #include "projectile.h"
 #include "loadsave.h"
@@ -3354,6 +3355,15 @@ bool loadGame(const GameLoadDetails& gameToLoad, bool keepObjects, bool freeMem)
 			debug(LOG_ERROR, "failed to load %s", aFileName);
 			// currently not fatal if this fails
 		}
+
+		// load the research goals, and which facilities work toward them
+		aFileName[fileExten] = '\0';
+		strcat(aFileName, "autoresearch.json");
+		if (!AutoResearch::load(aFileName))
+		{
+			debug(LOG_ERROR, "failed to load %s", aFileName);
+			// not fatal
+		}
 	}
 
 	if (saveGameVersion >= VERSION_11)
@@ -3741,6 +3751,11 @@ bool saveGame(const char *aFileName, GAME_TYPE saveType, bool isAutoSave)
 	CurrentFileName[fileExtension] = '\0';
 	strcat(CurrentFileName, "guidetopics.json");
 	writeSaveGuideTopics(CurrentFileName);
+
+	// save the research goals, and which facilities work toward them
+	CurrentFileName[fileExtension] = '\0';
+	strcat(CurrentFileName, "autoresearch.json");
+	AutoResearch::save(CurrentFileName);
 
 	//create the droids filename
 	CurrentFileName[fileExtension] = '\0';

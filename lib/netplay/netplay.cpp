@@ -2229,6 +2229,7 @@ static inline bool NETFilterMessageWhileSwappingPlayer(uint8_t sender, uint8_t t
 	case NET_SHARE_GAME_QUEUE:           ///< Message contains a game message, which should be inserted into a queue.
 	case NET_DEBUG_SYNC:                 ///< Synch error messages, so people don't have to use pastebin.
 	case NET_SPECTEXTMSG:                ///< chat between spectators
+	case NET_RESEARCH_GOALS:             ///< Player is telling team members what their research goals are
 	case NET_TEAM_STRATEGY:              ///< Player is sending an updated strategy notice to team members
 		break;
 
@@ -4990,6 +4991,7 @@ const char *messageTypeToString(unsigned messageType_)
 	case NET_PLAYER_SWAP_INDEX_ACK:     return "NET_PLAYER_SWAP_INDEX_ACK";
 	case NET_DATA_CHECK2:               return "NET_DATA_CHECK2";
 	case NET_SECURED_NET_MESSAGE:		return "NET_SECURED_NET_MESSAGE";
+	case NET_RESEARCH_GOALS:			return "NET_RESEARCH_GOALS";
 	case NET_TEAM_STRATEGY:				return "NET_TEAM_STRATEGY";
 	case NET_QUICK_CHAT_MSG:			return "NET_QUICK_CHAT_MSG";
 	case NET_HOST_CONFIG:				return "NET_HOST_CONFIG";
