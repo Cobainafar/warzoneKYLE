@@ -349,6 +349,7 @@ namespace
 {
 
 constexpr uint32_t UPDATE_INTERVAL_MS = 500;    // Game time
+constexpr uint32_t CONTESTED_WAIT_MS = 1000;    // Game time
 constexpr uint32_t SETTLE_MS = 3000;            // Real time
 constexpr uint32_t RESEND_INTERVAL_MS = 30000;  // Real time
 
@@ -366,6 +367,7 @@ struct State
 	uint32_t lastSent = 0;
 	bool sendNeeded = false;
 	std::map<uint32_t, std::vector<size_t>> teammates;
+	std::map<size_t, uint32_t> contested;  ///< Since when we wanted topics that a teammate may be about to start
 };
 State state;
 
@@ -415,6 +417,7 @@ void removeFinishedGoals()
 void start(STRUCTURE *facility, size_t topic)
 {
 	RESEARCH_FACILITY &research = facility->pFunctionality->researchFacility;
+	debug(LOG_GUI, "%u: auto station %u starts %s", gameTime, facility->id, asResearch[topic].id.toUtf8().c_str());
 	sendResearchStatus(facility, static_cast<uint32_t>(topic), selectedPlayer, true);  // Also cancels what it was doing.
 	if (RESEARCH *previous = currentTopic(facility))
 	{
@@ -434,6 +437,29 @@ const char *goalName(size_t goal)
 	case 3: return _("fourth goal");
 	default: return _("fifth goal");
 	}
+}
+
+/// Topics that teammates with a lower player number are after as well.
+/// When a prerequisite finishes, both of us would start the next topic at once, and one would pay for nothing.
+std::set<size_t> contestedTopics(const ResearchSnapshot &snapshot)
+{
+	std::set<size_t> contested;
+	if (!bMultiPlayer || !alliancesSharedResearch(game.alliance))
+	{
+		return contested;
+	}
+	for (const auto &teammate : state.teammates)
+	{
+		if (teammate.first >= selectedPlayer || teammate.second.empty() || !aiCheckAlliances(selectedPlayer, teammate.first))
+		{
+			continue;
+		}
+		for (const auto &step : ResearchPath::findPath(snapshot.topics, teammate.second, false).steps)
+		{
+			contested.insert(step.topic);
+		}
+	}
+	return contested;
 }
 
 void updateStations()
@@ -501,6 +527,12 @@ void updateStations()
 		size_t rank;  // Of its current work. The highest value gives way first.
 		bool duplicate;
 	};
+	const std::set<size_t> contested = contestedTopics(snapshot);
+	for (auto i = state.contested.begin(); i != state.contested.end();)
+	{
+		i = isWanted(i->first) == wanted.end() || i->second > gameTime ? state.contested.erase(i) : std::next(i);
+	}
+
 	constexpr size_t IDLE = SIZE_MAX, NOT_NEEDED = SIZE_MAX - 1;
 	std::vector<Candidate> candidates;
 	for (STRUCTURE *facility : stations)
@@ -539,6 +571,12 @@ void updateStations()
 			continue;
 		}
 		power -= cost;
+		const bool isContested = contested.count(job.topic) != 0 || (!contested.empty() && job.goal == ResearchPath::NOT_A_GOAL);
+		if (isContested && gameTime - state.contested.emplace(job.topic, gameTime).first->second < CONTESTED_WAIT_MS)
+		{
+			++candidate;  // Keeps this station free for it
+			continue;
+		}
 		start(candidate->facility, job.topic);
 		++candidate;
 	}

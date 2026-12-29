@@ -154,13 +154,20 @@ static void appendToList(WzString &list, const WzString &item)
 static WzString unlockedItems(const RESEARCH &research)
 {
 	WzString items;
-	for (COMPONENT_STATS *psComponent : research.componentResults)
+	auto add = [&](const BASE_STATS *psStats) {
+		const WzString name = WzString::fromUtf8(getLocalizedStatsName(psStats));
+		if (!name.startsWith("*"))  // Internal parts which players never see by name, such as the weapon of a cyborg
+		{
+			appendToList(items, name);
+		}
+	};
+	for (const COMPONENT_STATS *psComponent : research.componentResults)
 	{
-		appendToList(items, WzString::fromUtf8(getLocalizedStatsName(psComponent)));
+		add(psComponent);
 	}
 	for (UWORD structure : research.pStructureResults)
 	{
-		appendToList(items, WzString::fromUtf8(getLocalizedStatsName(&asStructureStats[structure])));
+		add(&asStructureStats[structure]);
 	}
 	return items;
 }
@@ -648,6 +655,7 @@ public:
 		contentSize = arrange(resetScroll);
 		if (resetScroll)
 		{
+			atStart = true;
 			scroll = startPosition();
 		}
 		clampScroll();
@@ -673,6 +681,7 @@ public:
 		if (key == WKEY_NONE)
 		{
 			const Vector2i wheel = getMouseWheelSpeed();
+			atStart = atStart && wheel == Vector2i(0, 0);
 			// The tree runs from left to right, so that is the way the wheel goes there.
 			scroll += wheelMovesSideways() ? Vector2i((wheel.x - wheel.y) * 60, 0) : Vector2i(wheel.x * 60, -wheel.y * 60);
 			clampScroll();
@@ -715,6 +724,10 @@ protected:
 		if (data)
 		{
 			contentSize = arrange(false);
+			if (atStart)
+			{
+				scroll = startPosition();  // Depends on the size of the view
+			}
 		}
 		clampScroll();
 	}
@@ -732,6 +745,7 @@ protected:
 		if (dragged || std::max(std::abs(moved.x), std::abs(moved.y)) >= DRAG_THRESHOLD)
 		{
 			dragged = true;
+			atStart = false;
 			scroll = scrollAtDragStart - moved;
 			clampScroll();
 		}
@@ -777,6 +791,7 @@ protected:
 	}
 
 	std::shared_ptr<const TechTreeData> data;
+	bool atStart = true;  ///< Not scrolled by the player since the last reset
 	Vector2i contentSize = {0, 0};
 	Vector2i scroll = {0, 0};
 
@@ -810,7 +825,7 @@ public:
 		scroll = middle * zoom() / 100 - Vector2i(width(), height()) / 2;
 		clampScroll();
 	}
-	void setHighlights(const optional<std::set<size_t>> &topics) { highlights = topics; }
+	void setHighlights(const optional<std::set<size_t>> &topics);
 
 protected:
 	Vector2i arrange(bool reset) override;
@@ -902,6 +917,44 @@ Vector2i TechTreeCanvas::arrange(bool)
 	return scaledSize();
 }
 
+void TechTreeCanvas::setHighlights(const optional<std::set<size_t>> &topics)
+{
+	if (topics == highlights)
+	{
+		return;
+	}
+	highlights = topics;
+	if (!topics.has_value() || !data || !data->whole)
+	{
+		return;
+	}
+	// Show the first of them, unless one is in view already.
+	optional<Vector2i> first;
+	for (const auto &node : nodes)
+	{
+		if (topics->count(node->topic) == 0)
+		{
+			continue;
+		}
+		const Vector2i centre = (node->position + Vector2i(NODE_WIDTH, NODE_HEIGHT) / 2) * zoom() / 100;
+		const Vector2i shown = centre - scroll;
+		if (shown.x >= 0 && shown.y >= 0 && shown.x < width() && shown.y < height())
+		{
+			return;
+		}
+		if (!first.has_value() || centre.x < first->x)
+		{
+			first = centre;
+		}
+	}
+	if (first.has_value())
+	{
+		atStart = false;
+		scroll = *first - Vector2i(width(), height()) / 2;
+		clampScroll();
+	}
+}
+
 Vector2i TechTreeCanvas::startPosition() const
 {
 	// Start at the first thing that can be done about it, which is what the player needs to know.
@@ -922,7 +975,25 @@ Vector2i TechTreeCanvas::startPosition() const
 	{
 		firstX = fullSize.x;  // Nothing left to do, so show the target.
 	}
-	return {(firstX - MARGIN) * zoom() / 100, (contentSize.y - height()) / 2};
+	int middle = fullSize.y / 2;
+	if (data->whole)
+	{
+		// The first column spreads around the techs that everything else grows from.
+		std::vector<int> rows;
+		for (const auto &node : nodes)
+		{
+			if (node->stage <= 1)
+			{
+				rows.push_back(node->position.y + NODE_HEIGHT / 2);
+			}
+		}
+		if (!rows.empty())
+		{
+			std::nth_element(rows.begin(), rows.begin() + rows.size() / 2, rows.end());
+			middle = rows[rows.size() / 2];
+		}
+	}
+	return {(firstX - MARGIN) * zoom() / 100, middle * zoom() / 100 - height() / 2};
 }
 
 /// Places the topics in columns by stage, with each topic close to the ones it is linked to.
@@ -1877,12 +1948,13 @@ void TechTreeForm::geometryChanged()
 	linesTop = y;
 	y += LINE;
 	const int stationsLabel = texts.width(WzString::fromUtf8(_("Stations to assign")), font_regular) + 10;
+	const int stationPitch = clip((wide - stationsLabel + 5) / static_cast<int>(stationButtons.size()), 45, 86);
 	for (size_t i = 0; i < stationButtons.size(); ++i)
 	{
 		stationButtons[i]->show(showStationPicker);
-		stationButtons[i]->setGeometry(x0 + stationsLabel + static_cast<int>(i) * 86, y + 2, 81, 26);
+		stationButtons[i]->setGeometry(x0 + stationsLabel + static_cast<int>(i) * stationPitch, y + 2, stationPitch - 5, 26);
 	}
-	downtimeRight = x0 + stationsLabel + static_cast<int>(stationButtons.size()) * 86;
+	downtimeRight = x0 + stationsLabel + static_cast<int>(stationButtons.size()) * stationPitch;
 	y += showStationPicker ? 32 : 0;
 	for (const WzString *line : {&allGoals, &unlocks, &note})
 	{
@@ -1900,7 +1972,7 @@ void TechTreeForm::geometryChanged()
 	right = width() - PADDING;
 	for (const auto &checkbox : {showResearched, fastest})
 	{
-		const Vector2i size = checkbox->calculateDesiredDimensions();
+		const Vector2i size = checkbox->calculateDesiredDimensions() - Vector2i(checkbox->x(), 0);  // It counts from the left of the form
 		right -= size.x;
 		checkbox->setGeometry(right, footerY + 2, size.x, size.y);
 		right -= 14;
@@ -2274,6 +2346,7 @@ void TechTreeForm::showEverything()
 	}
 	refresh(true);
 	updateResults();
+	focusSearch();
 }
 
 void TechTreeForm::goBack()
