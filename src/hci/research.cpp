@@ -27,6 +27,7 @@
 #include "../qtscript.h"
 #include "../component.h"
 #include "../mission.h"
+#include "../screens/techtreescreen.h"
 
 STRUCTURE *ResearchController::highlightedFacility = nullptr;
 

@@ -84,6 +84,7 @@
 #include "hci/groups.h"
 #include "screens/chatscreen.h"
 #include "screens/guidescreen.h"
+#include "screens/techtreescreen.h"
 #include "hci/quickchat.h"
 #include "warzoneconfig.h"
 
@@ -1031,6 +1032,7 @@ void interfaceShutDown()
 
 	shutdownChatScreen();
 	closeGuideScreen();
+	closeTechTreeScreen();
 	ChatDialogUp = false;
 
 	bAllowOtherKeyPresses = true;

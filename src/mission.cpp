@@ -84,6 +84,7 @@
 #include "campaigninfo.h"
 #include "wzapi.h"
 #include "screens/guidescreen.h"
+#include "screens/techtreescreen.h"
 
 #define		IDMISSIONRES_TXT		11004
 #define		IDMISSIONRES_LOAD		11005
@@ -2323,8 +2324,9 @@ static void intDestroyMissionResultWidgets()
 
 static bool _intAddMissionResult(bool result, bool bPlaySuccess, bool showBackDrop)
 {
-	// ensure the guide screen is closed
+	// ensure the guide and tech tree screens are closed
 	closeGuideScreen();
+	closeTechTreeScreen();
 
 	missionResetInGameState();
 	scoreUpdateVar(WD_MISSION_ENDED); //Store completion time for this mission

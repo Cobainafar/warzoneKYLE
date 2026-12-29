@@ -1780,6 +1780,15 @@ void	kf_ChooseResearch()
 }
 
 // --------------------------------------------------------------------------
+void	kf_ToggleTechTree()
+{
+	if (!InGameOpUp && !isInGamePopupUp)
+	{
+		toggleTechTreeScreen();
+	}
+}
+
+// --------------------------------------------------------------------------
 void	kf_ChooseBuild()
 {
 	/* not supported if a spectator */

@@ -98,6 +98,7 @@ void kf_ChooseOptions();
 void kf_ChooseCommand();
 void kf_ChooseManufacture();
 void kf_ChooseResearch();
+void kf_ToggleTechTree();
 void kf_ChooseBuild();
 void kf_ChooseDesign();
 void kf_ChooseIntelligence();
