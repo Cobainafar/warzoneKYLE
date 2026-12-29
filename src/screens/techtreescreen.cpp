@@ -42,6 +42,7 @@
 
 #include "../console.h"
 #include "../hci.h"
+#include "../keybind.h"
 #include "../hci/objects_stats.h"
 #include "../intdisplay.h"
 #include "../intimage.h"
@@ -922,11 +923,12 @@ void TechTreeCanvas::display(int xOffset, int yOffset)
 	}
 
 	const Vector2i origin = Vector2i(clipRect.left(), clipRect.top()) - scroll;
-	const auto hovered = isMouseOverWidget() && !dragged ? nodeAtMouse() : nullopt;
+	const size_t noNode = std::numeric_limits<size_t>::max();
+	const size_t hovered = isMouseOverWidget() && !dragged ? nodeAtMouse().value_or(noNode) : noNode;
 	std::vector<glm::ivec4> normalLines, brightLines;
 	for (const auto &link : links)
 	{
-		const bool bright = hovered.has_value() && (link.from == *hovered || link.to == *hovered);
+		const bool bright = hovered != noNode && (link.from == hovered || link.to == hovered);
 		for (size_t i = 1; i < link.points.size(); ++i)
 		{
 			for (int thickness = 0; thickness < 2; ++thickness)
@@ -938,7 +940,7 @@ void TechTreeCanvas::display(int xOffset, int yOffset)
 	}
 	if (!normalLines.empty())
 	{
-		iV_Lines(normalLines, pal_RGBA(140, 145, 175, hovered.has_value() ? 110 : 200));
+		iV_Lines(normalLines, pal_RGBA(140, 145, 175, hovered != noNode ? 110 : 200));
 	}
 	if (!brightLines.empty())
 	{
@@ -946,7 +948,7 @@ void TechTreeCanvas::display(int xOffset, int yOffset)
 	}
 	for (size_t i = 0; i < nodes.size(); ++i)
 	{
-		drawNode(*nodes[i], origin, clipRect, hovered == optional<size_t>(i));
+		drawNode(*nodes[i], origin, clipRect, hovered == i);
 	}
 	drawScrollBars(clipRect);
 }

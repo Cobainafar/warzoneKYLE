@@ -83,6 +83,7 @@
 #include "activity.h"
 
 #include "screens/ingameopscreen.h"
+#include "screens/techtreescreen.h"
 #include "titleui/options/optionsforms.h"
 
 /*
