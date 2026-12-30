@@ -421,6 +421,7 @@ src/animation.cpp
 src/astar.cpp
 src/atmos.cpp
 src/aud.cpp
+src/autoresearch.cpp
 src/baseobject.cpp
 src/bucket3d.cpp
 src/campaigninfo.cpp
@@ -528,6 +529,7 @@ src/screens/helpscreen.cpp
 src/screens/ingameopscreen.cpp
 src/screens/joiningscreen.cpp
 src/screens/netpregamescreen.cpp
+src/screens/techtreescreen.cpp
 src/selection.cpp
 src/seqdisp.cpp
 src/shadowcascades.cpp
