@@ -506,7 +506,7 @@ void updateStations()
 	const ResearchPath::GoalPlan plan = snapshot.plan(goals, stations.size(), state.actingFastest);
 
 	// Work for a goal outranks extra upgrades and later goals.
-	auto rankOf = [&goals](int goal) { return goal == ResearchPath::NOT_A_GOAL ? goals.size() : static_cast<size_t>(goal); };
+	auto rankOf = [goalCount = goals.size()](int goal) { return goal == ResearchPath::NOT_A_GOAL ? goalCount : static_cast<size_t>(goal); };
 	std::map<size_t, int> goalOf;
 	std::vector<ResearchPath::StationJob> wanted, later;
 	for (const auto &job : plan.jobs)
