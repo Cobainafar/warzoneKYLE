@@ -201,6 +201,7 @@ struct TechTreeData
 	std::vector<size_t> goals;       ///< Or the one topic that is being looked at
 	ResearchPath::GoalPlan plan;
 	std::set<size_t> extras;         ///< Upgrades that are only there for speed
+	std::vector<AutoResearch::StationInfo> autoStations;  ///< When the plan is what they are doing. Column i of the plan is station i.
 	size_t stations = 1;
 	bool whole = false;
 
@@ -1453,6 +1454,7 @@ protected:
 			block.endMs = job.endMs;
 			block.paused = !job.finished;
 			block.continued = !begun.insert(job.topic).second;
+			block.needsPower = job.startMs == 0 && job.station < data->autoStations.size() && data->autoStations[job.station].needsPower;
 			blocks[job.station].push_back(block);
 			at[job.station] = job.endMs;
 		}
@@ -1484,6 +1486,10 @@ protected:
 		if (block->paused)
 		{
 			tip += WzString::fromUtf8(_(", then paused"));
+		}
+		if (block->needsPower)
+		{
+			tip += "\n" + WzString::format(_("Starts once there is enough power. It costs %u."), data->research.topics[*block->topic].power);
 		}
 		return tip.toUtf8();
 	}
@@ -1533,6 +1539,10 @@ protected:
 					{
 						name += WzString::fromUtf8(_(" (continued)"));
 					}
+					if (block.needsPower)
+					{
+						name = WzString::fromUtf8(_("No power yet:")) + " " + name;
+					}
 					const int textY = y0 + std::min((y1 - y0 - lineHeight(font_small)) / 2, 5);
 					const int timeWidth = texts.width(time, font_small);
 					texts.draw(name, font_small, x0 + 6, textY, WZCOL_TEXT_BRIGHT, std::max(x1 - x0 - timeWidth - 18, 0), &body);
@@ -1552,7 +1562,12 @@ protected:
 		}
 		for (size_t station = 0; station < blocks.size(); ++station)
 		{
-			const WzString name = WzString::format(_("Station %u"), static_cast<unsigned>(station + 1));
+			const bool real = station < data->autoStations.size();
+			WzString name = WzString::format(_("Station %u"), static_cast<unsigned>(real ? data->autoStations[station].number : station + 1));
+			if (real && data->autoStations[station].slower)
+			{
+				name += WzString::fromUtf8(_(" (slower)"));
+			}
 			const int nameWidth = texts.draw(name, font_regular_bold, clipRect.left() + columnX(station), clipRect.top() + 5, WZCOL_TEXT_BRIGHT);
 			const WzString waiting = waitingMs[station] > 0 ? WzString::format(_("%s waiting"), formatResearchTime(waitingMs[station]).toUtf8().c_str()) : WzString::fromUtf8(_("Always busy"));
 			const int available = std::max(columnWidth() - nameWidth - 8, 0);
@@ -1570,6 +1585,7 @@ private:
 		uint64_t endMs = 0;
 		bool paused = false;
 		bool continued = false;
+		bool needsPower = false;
 	};
 
 	static constexpr int HEADER = 26;
@@ -2407,6 +2423,43 @@ void TechTreeForm::updateTeammates()
 	}
 }
 
+/// Puts the columns of the plan in the order of the real stations. The plan itself doesn't care which one does what.
+static void matchStations(TechTreeData &data)
+{
+	const auto stations = AutoResearch::autoStations();
+	if (stations.empty() || stations.size() != data.stations)
+	{
+		return;
+	}
+	constexpr size_t NONE = SIZE_MAX;
+	std::vector<size_t> columnOf(stations.size(), NONE);
+	std::vector<bool> taken(stations.size(), false);
+	for (const auto &job : data.plan.jobs)
+	{
+		for (size_t i = 0; i < stations.size() && job.startMs == 0; ++i)
+		{
+			if (!taken[i] && columnOf[job.station] == NONE && stations[i].topic == job.topic)
+			{
+				columnOf[job.station] = i;
+				taken[i] = true;
+			}
+		}
+	}
+	for (auto &column : columnOf)
+	{
+		if (column == NONE)
+		{
+			column = std::find(taken.begin(), taken.end(), false) - taken.begin();
+			taken[column] = true;
+		}
+	}
+	for (auto &job : data.plan.jobs)
+	{
+		job.station = columnOf[job.station];
+	}
+	data.autoStations = stations;
+}
+
 void TechTreeForm::refresh(bool resetScroll)
 {
 	lastRefresh = realTime;
@@ -2438,6 +2491,10 @@ void TechTreeForm::refresh(bool resetScroll)
 	}
 	latest->plan = latest->research.plan(latest->goals, latest->stations, AutoResearch::fastestRoute());
 	latest->extras.insert(latest->plan.extraTopics.begin(), latest->plan.extraTopics.end());
+	if (!latest->whole && !viewed.has_value())
+	{
+		matchStations(*latest);
+	}
 	const bool wasWhole = (*data)->whole;
 	*data = latest;
 	if (resetScroll || wasWhole != latest->whole)
@@ -2527,6 +2584,11 @@ void TechTreeForm::updateTexts()
 				+ ", " + WzString::format(_("%u power"), static_cast<unsigned>(path.neededPower + (fast ? extraPower : 0))) + ". "
 				+ WzString::format(ngettext("About %s with %u station, if you have enough power.", "About %s with %u stations, if you have enough power.", static_cast<unsigned long>(now.stations)),
 				                   formatResearchTime(ms).toUtf8().c_str(), static_cast<unsigned>(now.stations));
+			const unsigned withoutPower = static_cast<unsigned>(std::count_if(now.autoStations.begin(), now.autoStations.end(), [](const AutoResearch::StationInfo &station) { return station.needsPower; }));
+			if (withoutPower > 0)
+			{
+				summary += " " + WzString::format(ngettext("%u station is waiting for power.", "%u stations are waiting for power.", withoutPower), withoutPower);
+			}
 
 			const unsigned extraCount = static_cast<unsigned>(quickest.extraTopics.size());
 			const std::string saved = formatResearchTime(quickest.savedFirstGoalMs).toUtf8(), cost = formatNumber(extraPower).toUtf8();

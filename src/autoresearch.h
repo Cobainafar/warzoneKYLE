@@ -90,10 +90,20 @@ struct StationStatus
 {
 	int goal = ResearchPath::NOT_A_GOAL;  ///< Index of the goal it works for
 	bool waiting = false;
+	bool needsPower = false;
 	std::optional<uint64_t> waitMs;       ///< How long until it has something to do, if known
 	WzString text;
 };
 StationStatus status(const STRUCTURE *facility);
+
+struct StationInfo
+{
+	size_t number = 0;            ///< From the left in the research menu, starting at 1
+	std::optional<size_t> topic;  ///< What it is researching
+	bool needsPower = false;
+	bool slower = false;          ///< Than the fastest one, mostly because it has no research module
+};
+std::vector<StationInfo> autoStations();
 
 struct TeammateGoals
 {

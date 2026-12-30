@@ -553,9 +553,36 @@ void updateStations()
 		const auto goal = goalOf.find(topic->index);
 		candidates.push_back({facility, duplicate || goal == goalOf.end() ? NOT_NEEDED : rankOf(goal->second), duplicate});
 	}
-	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) { return a.rank > b.rank; });
+	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+		return a.rank != b.rank ? a.rank > b.rank : facilityRate(a.facility) > facilityRate(b.facility);  // The most important work goes to the fastest
+	});
 
+	// Only one station at a time saves up for a tech, in order of importance.
+	// So the power is not spread over many techs, or spent on something cheap that matters less.
 	int64_t power = getPowerMinusQueued(selectedPlayer);
+	STRUCTURE *saving = nullptr;
+	size_t savingRank = 0;
+	for (STRUCTURE *facility : stations)
+	{
+		const RESEARCH *topic = currentTopic(facility);
+		const int64_t cost = topic != nullptr ? snapshot.topics[topic->index].power : 0;
+		if (cost == 0)
+		{
+			continue;  // Paid already
+		}
+		if (checkPowerRequest(facility) == -1)
+		{
+			power -= cost;  // About to be paid
+			continue;
+		}
+		const auto goal = goalOf.find(topic->index);
+		const size_t rank = goal == goalOf.end() ? NOT_NEEDED : rankOf(goal->second);
+		if (saving == nullptr || rank < savingRank)
+		{
+			saving = facility;
+			savingRank = rank;
+		}
+	}
 	bool shortOfPower = false;
 	auto candidate = candidates.begin();
 	for (const auto &job : wanted)
@@ -565,19 +592,33 @@ void updateStations()
 			break;
 		}
 		const int64_t cost = snapshot.topics[job.topic].power;
-		if (rankOf(job.goal) > 0 && cost > power)
+		const size_t rank = rankOf(job.goal);
+		if (cost > 0 && saving != nullptr && savingRank <= rank)
 		{
-			shortOfPower = true;  // Lesser goals must not take power that the first one is saving up for.
+			shortOfPower = true;
 			continue;
 		}
-		power -= cost;
 		const bool isContested = contested.count(job.topic) != 0 || (!contested.empty() && job.goal == ResearchPath::NOT_A_GOAL);
 		if (isContested && gameTime - state.contested.emplace(job.topic, gameTime).first->second < CONTESTED_WAIT_MS)
 		{
 			++candidate;  // Keeps this station free for it
 			continue;
 		}
+		if (saving != nullptr && cost > power && saving != candidate->facility)
+		{
+			// Nothing was paid yet, and it is first in the queue for power.
+			const RESEARCH *topic = currentTopic(saving);
+			power += topic != nullptr ? snapshot.topics[topic->index].power : 0;
+			cancelResearch(saving, ModeQueue);
+			saving = nullptr;
+		}
 		start(candidate->facility, job.topic);
+		if (cost > power)
+		{
+			saving = candidate->facility;
+			savingRank = rank;
+		}
+		power -= cost;
 		++candidate;
 	}
 	for (; candidate != candidates.end(); ++candidate)
@@ -619,12 +660,18 @@ void updateStations()
 				? WzString::format(_("%s, for your %s: %s"), name.c_str(), goalName(status.goal), researchTopicName(goals[status.goal]).toUtf8().c_str())
 				: goal != goalOf.end() ? WzString::format(_("%s, to speed up research"), name.c_str())
 				: WzString::format(_("Finishing %s first"), name.c_str());
+			if (checkPowerRequest(facility) != -1)
+			{
+				status.needsPower = true;
+				status.text += "\n" + WzString::format(_("Saving up for it. It costs %u power."), snapshot.topics[topic->index].power);
+			}
 			continue;
 		}
 		status.waiting = true;
 		if (shortOfPower)
 		{
-			status.text = WzString::fromUtf8(_("Waiting for enough power"));
+			status.needsPower = true;
+			status.text = WzString::fromUtf8(_("Waiting for power. Another station is saving up first."));
 		}
 		else if (next < later.size())
 		{
@@ -749,6 +796,44 @@ size_t autoCount()
 {
 	const auto facilities = ownFacilities();
 	return std::count_if(facilities.begin(), facilities.end(), [](const STRUCTURE *facility) { return isAuto(facility); });
+}
+
+std::vector<StationInfo> autoStations()
+{
+	std::vector<StationInfo> result;
+	auto *structures = interfaceStructList();
+	if (structures == nullptr || selectedPlayer >= MAX_PLAYERS)
+	{
+		return result;
+	}
+	const auto working = ownFacilities();
+	uint32_t fastest = 0;
+	for (const STRUCTURE *facility : working)
+	{
+		fastest = std::max(fastest, facilityRate(facility));
+	}
+	std::vector<const STRUCTURE *> facilities(structures->begin(), structures->end());
+	facilities.erase(std::remove_if(facilities.begin(), facilities.end(), [&working](const STRUCTURE *structure) {
+		return std::find(working.begin(), working.end(), structure) == working.end();
+	}), facilities.end());
+	std::reverse(facilities.begin(), facilities.end());  // As in the research menu
+	for (size_t i = 0; i < facilities.size(); ++i)
+	{
+		if (!isAuto(facilities[i]))
+		{
+			continue;
+		}
+		StationInfo info;
+		info.number = i + 1;
+		if (const RESEARCH *topic = currentTopic(facilities[i]))
+		{
+			info.topic = topic->index;
+		}
+		info.needsPower = status(facilities[i]).needsPower;
+		info.slower = facilityRate(facilities[i]) < fastest;
+		result.push_back(info);
+	}
+	return result;
 }
 
 StationStatus status(const STRUCTURE *facility)

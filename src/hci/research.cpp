@@ -754,6 +754,28 @@ protected:
 				iV_Box(x0, y0 - 3, x0 + 6, y0 + 3, lamp);
 			}
 		}, 10);
+		if (!on || !status.waiting)
+		{
+			return;
+		}
+		// Say why on the empty picture below
+		WzString reason = WzString::fromUtf8(status.needsPower ? _("No power") : _("Idle"));
+		if (!status.needsPower && status.waitMs.has_value())
+		{
+			const unsigned seconds = static_cast<unsigned>(*status.waitMs / 1000);
+			reason = WzString::format(_("Wait %u:%02u"), seconds / 60, seconds % 60);
+		}
+		reasonText.setText(reason, font_small);
+		const int x0 = x() + xOffset, bottom = y() + yOffset + height() + OBJ_BUTHEIGHT;
+		const int top = bottom - reasonText->lineSize() - 2;
+		pie_UniTransBoxFill(x0 + 1, top, x0 + OBJ_BUTWIDTH - 1, bottom, pal_RGBA(0, 0, 0, 190));
+		reasonText->render(x0 + (OBJ_BUTWIDTH - reasonText->width()) / 2, top + 1 - reasonText->aboveBase(), lamp);
+	}
+
+	void run(W_CONTEXT *context) override
+	{
+		ResearchHeaderButton::run(context);
+		reasonText.tick();
 	}
 
 private:
@@ -764,6 +786,7 @@ private:
 
 	std::shared_ptr<ResearchController> controller;
 	size_t objectIndex;
+	WzCachedText reasonText;
 };
 
 class ResearchObjectsForm: public ObjectsForm
