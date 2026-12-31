@@ -169,10 +169,14 @@ private:
 /// Above the minimap: how far the research goals are
 class ResearchGoalsPanel: public W_BUTTON
 {
-	static constexpr int WIDTH = 236;
-	static constexpr int LINE_HEIGHT = 23;
-	static constexpr int PADDING = 3;
-	static constexpr int GAP = 8;
+	static constexpr int WIDTH = 177;
+	static constexpr int LINE_HEIGHT = 17;
+	static constexpr int PADDING = 2;
+	static constexpr int GAP = 8;        ///< To the edges of the screen
+	static constexpr int RADAR_GAP = 3;
+	static constexpr int TEXT_LEFT = 11;
+	static constexpr int TEXT_RIGHT = 5;
+	static constexpr int BAR_HEIGHT = 4;
 	static constexpr unsigned REFRESH_MS = 1000;
 
 public:
@@ -217,7 +221,7 @@ protected:
 		const int panelHeight = static_cast<int>(lines.size()) * LINE_HEIGHT + PADDING * 2;
 		const int screenWidth = pie_GetVideoBufferWidth();
 		const int left = std::min(radarMiddle() - WIDTH / 2, screenWidth - WIDTH - GAP);
-		const int bottom = radarVisible() ? radarTop() - GAP : pie_GetVideoBufferHeight() - GAP * 3;
+		const int bottom = radarVisible() ? radarTop() - RADAR_GAP : pie_GetVideoBufferHeight() - GAP * 3;
 		setGeometry(std::max(left, 0), std::max(bottom - panelHeight, 0), WIDTH, panelHeight);
 	}
 
@@ -236,17 +240,17 @@ protected:
 			Line &line = lines[i];
 			const PIELIGHT colour = researchGoalColour(static_cast<int>(i));
 			const int top = y0 + PADDING + static_cast<int>(i) * LINE_HEIGHT;
-			const int textLeft = x0 + 16, right = x0 + width() - 8;
-			pie_UniTransBoxFill(x0 + 5, top + 2, x0 + 9, top + LINE_HEIGHT - 3, colour);
-			line.name->render(textLeft, top + 1 - line.name->aboveBase(), WZCOL_TEXT_BRIGHT);
-			line.time->render(right - line.time->width(), top + 1 - line.time->aboveBase(), line.timeColour);
-			const int barTop = top + LINE_HEIGHT - 8;
-			pie_UniTransBoxFill(textLeft, barTop, right, barTop + 5, pal_RGBA(10, 9, 32, 255));
-			iV_Box(textLeft, barTop, right, barTop + 5, pal_RGBA(74, 77, 120, 255));
+			const int textLeft = x0 + TEXT_LEFT, right = x0 + width() - TEXT_RIGHT;
+			pie_UniTransBoxFill(x0 + 4, top + 1, x0 + 7, top + LINE_HEIGHT - 1, colour);
+			line.name->render(textLeft, top - line.name->aboveBase(), WZCOL_TEXT_BRIGHT);
+			line.time->render(right - line.time->width(), top - line.time->aboveBase(), line.timeColour);
+			const int barTop = top + LINE_HEIGHT - BAR_HEIGHT - 1;
+			pie_UniTransBoxFill(textLeft, barTop, right, barTop + BAR_HEIGHT, pal_RGBA(10, 9, 32, 255));
+			iV_Box(textLeft, barTop, right, barTop + BAR_HEIGHT, pal_RGBA(74, 77, 120, 255));
 			const int filled = (right - textLeft - 2) * static_cast<int>(line.progress.percent) / 100;
 			if (filled > 0)
 			{
-				pie_UniTransBoxFill(textLeft + 1, barTop + 1, textLeft + 1 + filled, barTop + 4, colour);
+				pie_UniTransBoxFill(textLeft + 1, barTop + 1, textLeft + 1 + filled, barTop + BAR_HEIGHT - 1, colour);
 			}
 		}
 	}
@@ -287,7 +291,7 @@ private:
 				time = progress[i].leftMs.has_value() ? formatResearchTime(*progress[i].leftMs) : WzString::fromUtf8(_("Blocked"));
 			}
 			line.time.setText(time, font_small);
-			const int available = WIDTH - 16 - 8 - 8 - line.time->width();
+			const int available = WIDTH - TEXT_LEFT - TEXT_RIGHT - 6 - line.time->width();
 			line.name.setText(shortened(researchTopicName(progress[i].topic), available), font_small);
 		}
 	}

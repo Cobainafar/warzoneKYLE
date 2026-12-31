@@ -257,7 +257,8 @@ bool InitRadar()
 
 int radarTop()
 {
-	const double reach = rotateRadar ? sqrt(double(radarWidth * radarWidth + radarHeight * radarHeight)) : double(radarHeight);
+	const double angle = rotateRadar ? glm::radians(UNDEG(playerPos.r.y)) : 0.;
+	const double reach = std::abs(radarWidth * sin(angle)) + std::abs(radarHeight * cos(angle));
 	return radarCenterY - static_cast<int>(ceil(reach / 2));
 }
 

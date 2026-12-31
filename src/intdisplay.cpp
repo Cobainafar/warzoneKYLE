@@ -287,6 +287,12 @@ void PowerBar::display(int xOffset, int yOffset)
 		ssprintf(unusedText, _("%u derrick(s) inactive"), static_cast<unsigned>(unusedDerricks));
 		cache.wzNeedText.setText(unusedText, font_small);
 	}
+	else if (isPowerKeptForPriority(selectedPlayer))
+	{
+		const PowerPriority priority = getPowerPriority(selectedPlayer);
+		cache.wzNeedText.setText(priority == PowerPriority::Research ? _("Saving for research")
+		                         : priority == PowerPriority::Production ? _("Saving for production") : _("Saving for building"), font_small);
+	}
 	else if (Avail < 0)
 	{
 		cache.wzNeedText.setText(_("Need more resources!"), font_small);

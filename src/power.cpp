@@ -39,7 +39,12 @@
 #include "mission.h"
 #include "intdisplay.h"
 
+#include "research.h"
+#include "droid.h"
+
 #include <fmt/core.h>
+#include <algorithm>
+#include <set>
 
 #define EXTRACT_POINTS      1
 #define MAX_POWER           1000000
@@ -74,9 +79,15 @@ struct PlayerPower
 	int64_t wastedPower;                   ///< Total amount of wasted power in this game.
 	int64_t powerGeneratedLastUpdate;      ///< The power generated the last time updatePlayerPower was called for this player
 	PowerPriority priority;                ///< Requests of this kind are paid before all others.
+	int64_t reserve;                       ///< Kept back for the next requests of that kind, so other kinds don't spend it before they come.
+	unsigned reserveUntil;                 ///< Until then, the reserve doesn't get smaller.
 };
 
 static PlayerPower asPower[MAX_PLAYERS];
+
+constexpr unsigned POWER_RESERVE_HOLD_MS = 5000;  // Game time
+
+static void updatePowerReserve(unsigned player);
 
 void setPowerModifier(int player, int modifier)
 {
@@ -110,6 +121,8 @@ void clearPlayerPower()
 		asPower[player].maxStorage = MAX_POWER * FP_ONE;
 		asPower[player].powerGeneratedLastUpdate = 0;
 		asPower[player].priority = PowerPriority::Balanced;
+		asPower[player].reserve = 0;
+		asPower[player].reserveUntil = 0;
 	}
 }
 
@@ -119,11 +132,91 @@ PowerPriority getPowerPriority(unsigned player)
 	return asPower[player].priority;
 }
 
+/// What the structures and trucks that are busy now will probably need next. Only uses synchronised state.
+static int64_t expectedPower(unsigned player)
+{
+	int64_t expected = 0;
+	switch (asPower[player].priority)
+	{
+	case PowerPriority::Balanced:
+		break;
+	case PowerPriority::Research:
+	case PowerPriority::Production:
+		if (const StructureList *structures = powerStructList(player))
+		{
+			for (const STRUCTURE *psStruct : *structures)
+			{
+				if (psStruct->status != SS_BUILT || psStruct->pFunctionality == nullptr)
+				{
+					continue;
+				}
+				// Those that still have to be paid are in the queue. For the others, expect that the next one costs the same.
+				if (asPower[player].priority == PowerPriority::Research)
+				{
+					if (psStruct->pStructureType->type == REF_RESEARCH)
+					{
+						const RESEARCH *topic = psStruct->pFunctionality->researchFacility.psSubject;
+						if (topic != nullptr && asPlayerResList[player][topic->index].currentPoints > 0)
+						{
+							expected += topic->researchPower;
+						}
+					}
+				}
+				else if (psStruct->isFactory())
+				{
+					const FACTORY &factory = psStruct->pFunctionality->factory;
+					if (factory.psSubject != nullptr && factory.buildPointsRemaining < static_cast<int>(calcTemplateBuild(factory.psSubject)))
+					{
+						expected += calcTemplatePower(factory.psSubject);
+					}
+				}
+			}
+		}
+		break;
+	case PowerPriority::Building:
+	{
+		std::set<std::pair<int, int>> sites;  // Several trucks can go to the same one
+		for (const DROID *psDroid : apsDroidLists[player])
+		{
+			auto isNext = [](const DroidOrder &order) {
+				return order.psStats != nullptr && ((order.type == DORDER_BUILD && order.psObj == nullptr) || order.type == DORDER_LINEBUILD);
+			};
+			const DroidOrder *next = isNext(psDroid->order) ? &psDroid->order : nullptr;
+			for (int i = 0; next == nullptr && i < psDroid->listSize; ++i)
+			{
+				next = isNext(psDroid->asOrderList[i]) ? &psDroid->asOrderList[i] : nullptr;
+			}
+			if (next != nullptr && sites.insert({next->pos.x, next->pos.y}).second)
+			{
+				expected += next->psStats->powerToBuild;
+			}
+		}
+		break;
+	}
+	}
+	return expected * FP_ONE;
+}
+
+/// Call at the same time on all clients.
+static void updatePowerReserve(unsigned player)
+{
+	PlayerPower &p = asPower[player];
+	const int64_t expected = expectedPower(player);
+	// Between two jobs, a structure looks idle for a moment. Its power has to stay.
+	if (expected >= p.reserve || gameTime >= p.reserveUntil)
+	{
+		p.reserve = expected;
+		p.reserveUntil = gameTime + POWER_RESERVE_HOLD_MS;
+	}
+}
+
 void setPowerPriority(unsigned player, PowerPriority priority)
 {
 	ASSERT_OR_RETURN(, player < MAX_PLAYERS, "Invalid player (%u)", player);
 	syncDebug("setPowerPriority%u %u->%u", player, static_cast<unsigned>(asPower[player].priority), static_cast<unsigned>(priority));
 	asPower[player].priority = priority;
+	asPower[player].reserveUntil = 0;
+	updatePowerReserve(player);
 }
 
 bool sendPowerPriority(unsigned player, PowerPriority priority)
@@ -152,7 +245,17 @@ static PowerPriority powerRequestKind(const STRUCTURE *psStruct)
 	return psStruct->pStructureType->type == REF_RESEARCH ? PowerPriority::Research : PowerPriority::Production;
 }
 
-/// Total of request n, and all requests that are paid before it.
+/// Power that a request of another kind has to leave alone.
+static int64_t reserveBefore(const PlayerPower &p, PowerPriority kind, int64_t requiredPower)
+{
+	if (p.priority == PowerPriority::Balanced || kind == p.priority)
+	{
+		return 0;
+	}
+	return std::max<int64_t>(std::min(p.reserve, p.maxStorage - requiredPower), 0);  // Never more than can be stored
+}
+
+/// Total of request n, all requests that are paid before it, and what has to stay.
 static int64_t powerRequiredUpTo(const PlayerPower &p, size_t n)
 {
 	const bool first = p.powerQueue[n].kind == p.priority;
@@ -165,7 +268,7 @@ static int64_t powerRequiredUpTo(const PlayerPower &p, size_t n)
 			requiredPower += p.powerQueue[i].amount;
 		}
 	}
-	return requiredPower;
+	return requiredPower + reserveBefore(p, p.powerQueue[n].kind, requiredPower);
 }
 
 /// Returns true iff the power is available. New requests replace old ones (without losing the position in the queue).
@@ -328,6 +431,8 @@ void updatePlayerPower(int player, int ticks)
 
 	ASSERT_OR_RETURN(, player < MAX_PLAYERS, "Invalid player %d", player);
 
+	updatePowerReserve(player);
+
 	syncDebugEconomy(player, '<');
 
 	auto* powerStrList = powerStructList(player);
@@ -445,7 +550,17 @@ int32_t getPowerForNewRequest(unsigned player, PowerPriority kind)
 			power -= request.amount;
 		}
 	}
-	return static_cast<int32_t>(power / FP_ONE);
+	return static_cast<int32_t>((power - reserveBefore(p, kind, 0)) / FP_ONE);
+}
+
+bool isPowerKeptForPriority(unsigned player)
+{
+	if (player >= MAX_PLAYERS || asPower[player].priority == PowerPriority::Balanced)
+	{
+		return false;
+	}
+	const PlayerPower &p = asPower[player];
+	return std::any_of(p.powerQueue.begin(), p.powerQueue.end(), [&p](const PowerRequest &request) { return request.kind != p.priority; });
 }
 
 /// Get the approximate power generated per second for the specified player (for display purposes - not to be used for calculations)

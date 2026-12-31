@@ -79,6 +79,8 @@ int64_t getPrecisePower(unsigned player);
 int32_t getPowerMinusQueued(unsigned player);
 /// Power left for a new request, after everything that is paid for before it.
 int32_t getPowerForNewRequest(unsigned player, PowerPriority kind);
+/// True if something waits because another kind comes first (for display).
+bool isPowerKeptForPriority(unsigned player);
 int getQueuedPower(int player);
 
 /// Get amount of power extracted during the whole game

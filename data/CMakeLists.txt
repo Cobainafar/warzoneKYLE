@@ -519,6 +519,10 @@ COMPRESS_ZIP(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/base.wz"
 	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/base"
 	${_glsl_generatedfiles_PATHS}
 	${_texpages_PATHS}
+	# Textures of this version's own models. base/texpages is a submodule from the official project, so they can't be in it.
+	PATHS
+		"texpages"
+	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/base_new_models"
 	BUILD_ALWAYS_TARGET data_base
 	IGNORE_GIT
 	QUIET

@@ -1720,6 +1720,7 @@ private:
 	void remember() { history.push_back({AutoResearch::goals(), viewed, showWhole}); }
 	void goBack();
 	void showEverything();
+	void toggleWhole();
 	void refresh(bool resetScroll);
 	void updateTeammates();
 	void updateTexts();
@@ -1754,7 +1755,7 @@ private:
 	std::shared_ptr<W_EDITBOX> searchBox;
 	std::shared_ptr<TreeButton> clearButton, allTab, favouritesTab;
 	std::shared_ptr<ScrollableListWidget> results;
-	std::shared_ptr<TreeButton> star, treeButton, stepsButton, stationsButton, backButton, closeButton;
+	std::shared_ptr<TreeButton> star, wholeButton, treeButton, stepsButton, stationsButton, backButton, closeButton;
 	std::array<std::shared_ptr<TreeButton>, AutoResearch::MAX_GOALS> stationButtons;
 	std::shared_ptr<TechTreeCanvas> tree;
 	std::shared_ptr<TechStepsView> steps;
@@ -1837,6 +1838,7 @@ void TechTreeForm::initialize(const std::function<void ()> &onClose)
 			form.updateTexts();
 		}
 	}));
+	wholeButton = TreeButton::make(self, WzString::fromUtf8(_("Full tech tree")), _("Show every tech. Your goals stay set."), action(&TechTreeForm::toggleWhole));
 	treeButton = TreeButton::make(self, WzString::fromUtf8(_("Tree")), "", action([](TechTreeForm &form) { form.setView(TechTreeView::Tree); }));
 	stepsButton = TreeButton::make(self, WzString::fromUtf8(_("Steps")), _("Everything to research, in order"), action([](TechTreeForm &form) { form.setView(TechTreeView::Steps); }));
 	stationsButton = TreeButton::make(self, WzString::fromUtf8(_("Stations")), _("What each station researches, and when"), action([](TechTreeForm &form) { form.setView(TechTreeView::Stations); }));
@@ -1959,7 +1961,8 @@ void TechTreeForm::geometryChanged()
 	placeRight(backButton, 58, 6);
 	placeRight(stationsButton, 74, -1);
 	placeRight(stepsButton, 58, -1);
-	placeRight(treeButton, 54, 10);
+	placeRight(treeButton, 54, 6);
+	placeRight(wholeButton, texts.width(WzString::fromUtf8(_("Full tech tree")), font_regular) + 16, 10);
 	const int headingWidth = texts.width(heading, font_medium_bold, std::max(right - x0 - 30, 0));
 	star->show(!(*data)->whole);
 	star->setGeometry(x0 + headingWidth + 6, PADDING, 24, BUTTON_HEIGHT);
@@ -2035,7 +2038,7 @@ void TechTreeForm::display(int xOffset, int yOffset)
 
 	const int x0 = left + 2 * PADDING + LIST_WIDTH;
 	const int wide = width() - 3 * PADDING - LIST_WIDTH;
-	texts.draw(heading, font_medium_bold, x0, top + PADDING + (BUTTON_HEIGHT - lineHeight(font_medium_bold)) / 2, WZCOL_TEXT_BRIGHT, std::max(treeButton->x() - (2 * PADDING + LIST_WIDTH) - 40, 0));
+	texts.draw(heading, font_medium_bold, x0, top + PADDING + (BUTTON_HEIGHT - lineHeight(font_medium_bold)) / 2, WZCOL_TEXT_BRIGHT, std::max(wholeButton->x() - (2 * PADDING + LIST_WIDTH) - 40, 0));
 	int y0 = top + linesTop;
 	texts.draw(summary, font_regular, x0, y0, colourGold(), wide);
 	y0 += LINE;
@@ -2343,6 +2346,7 @@ void TechTreeForm::helpTeammate(size_t goal)
 void TechTreeForm::setView(TechTreeView view)
 {
 	settings.view = view;
+	showWhole = false;  // These three show the way to the goals
 	saveSettings();
 	refresh(true);
 }
@@ -2367,6 +2371,26 @@ void TechTreeForm::showEverything()
 	refresh(true);
 	updateResults();
 	focusSearch();
+}
+
+/// The button for the whole tree: always shows it, whatever was searched for or picked. Again goes back to the goals.
+void TechTreeForm::toggleWhole()
+{
+	if ((*data)->whole)
+	{
+		showWhole = false;
+	}
+	else
+	{
+		remember();
+		showWhole = true;
+		viewed.reset();
+	}
+	slot = 0;
+	searchBox->setString("");
+	searching = false;
+	refresh(true);
+	updateResults();
 }
 
 void TechTreeForm::goBack()
@@ -2625,11 +2649,14 @@ void TechTreeForm::updateTexts()
 	fastest->pText = WzString::fromUtf8(AutoResearch::fastestRoute() ? _("Fastest route") : _("Direct route"));
 	fastest->setIsChecked(AutoResearch::fastestRoute());
 	showResearched->setIsChecked(settings.showResearched);
-	treeButton->selected = now.whole || settings.view == TechTreeView::Tree;
+	wholeButton->selected = now.whole;
+	treeButton->selected = !now.whole && settings.view == TechTreeView::Tree;
 	stepsButton->selected = !now.whole && settings.view == TechTreeView::Steps;
 	stationsButton->selected = !now.whole && settings.view == TechTreeView::Stations;
-	stepsButton->setEnabled(!now.whole);
-	stationsButton->setEnabled(!now.whole);
+	const bool hasRoute = !now.goals.empty();
+	treeButton->setEnabled(hasRoute);
+	stepsButton->setEnabled(hasRoute);
+	stationsButton->setEnabled(hasRoute);
 	backButton->setEnabled(!history.empty());
 	zoomInButton->setEnabled(tree->canZoom(1));
 	zoomOutButton->setEnabled(tree->canZoom(-1));
