@@ -6,7 +6,7 @@ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
 	OPTION(WZ_INCLUDE_VIDEOS "Download & include videos in the application package" OFF)
 endif()
 OPTION(WZ_INCLUDE_TERRAIN_HIGH "Include high terrain texture pack" ON)
-OPTION(WZ_DOWNLOAD_PREBUILT_PACKAGES "Download prebuilt texture packages (if OFF, will generate from scratch - this can take a while to encode textures)" ON)
+OPTION(WZ_DOWNLOAD_PREBUILT_PACKAGES "Download prebuilt texture packages (not used: this version generates its own High terrain package)" OFF)
 
 if(CMAKE_SYSTEM_NAME MATCHES "Emscripten")
 	# "Fake" COMPRESS_ZIP that just stages the needed files in folders
@@ -369,21 +369,13 @@ set_property(TARGET data_terrain_overrides_classic PROPERTY FOLDER "data")
 
 if (WZ_INCLUDE_TERRAIN_HIGH)
 
-	set(_terrain_overrides_high_base_path "${CMAKE_CURRENT_SOURCE_DIR}/terrain_overrides/high")
+	# This version has its own complete set of High ground pictures, used in place of the official ones (terrain_overrides/high)
+	set(_terrain_overrides_high_base_path "${CMAKE_CURRENT_SOURCE_DIR}/terrain_high_new")
 
 	if (WZ_ENABLE_BASIS_UNIVERSAL AND NOT WZ_CI_DISABLE_BASIS_COMPRESS_TEXTURES)
 
-		set(_build_package "OFF")
-		if (WZ_DOWNLOAD_PREBUILT_PACKAGES)
-			# Try to download the prebuilt package
-			WZ_FETCH_PREBUILT_PACKAGE("${WZ_PREBUILT_TERRAIN_HIGH_DL_URL}" "high.wz" "${WZ_PREBUILT_TERRAIN_HIGH_DL_SHA512}" "${CMAKE_CURRENT_BINARY_DIR}/terrain_overrides/high.wz" _dl_terrain_high_result)
-			if (NOT _dl_terrain_high_result)
-				# Download failed - WZ_FETCH_PREBUILT_PACKAGE already handles logging a message
-				set(_build_package "ON")
-			endif()
-		else()
-			set(_build_package "ON")
-		endif()
+		# Always generate the package: the prebuilt download holds the official pictures
+		set(_build_package "ON")
 
 		if (_build_package)
 			# Generate the package
