@@ -2540,6 +2540,11 @@ static bool startLobbyJoiningAttemptInternal(char* playerName, const std::string
 
 bool startLobbyJoiningAttempt(char* playerName, const std::string& lobbyAddress, const std::string& gameId, bool asSpectator /*= false*/, const ExpectedHostProperties& expectedHostProps /*= ExpectedHostProperties()*/, const std::vector<netlobby::ConnectionType>* pKnownAvailableConnectionTypes /*= nullptr*/)
 {
+	if (NET_DIRECT_JOIN_ONLY)
+	{
+		debug(LOG_ERROR, "This version doesn't use the public lobby. Join with the host's IP address instead.");
+		return false;
+	}
 	resetJoinRedirectTracking();
 	return startLobbyJoiningAttemptInternal(playerName, lobbyAddress, gameId, asSpectator, expectedHostProps, pKnownAvailableConnectionTypes);
 }

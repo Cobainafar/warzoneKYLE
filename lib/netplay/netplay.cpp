@@ -405,7 +405,7 @@ bool NETGameIsLocked()
 
 bool NET_getLobbyDisabled()
 {
-	return lobby_disabled;
+	return NET_DIRECT_JOIN_ONLY || lobby_disabled;
 }
 
 const std::string& NET_getLobbyDisabledInfoLinkURL()
@@ -3744,11 +3744,16 @@ static void NETallowJoining()
 		lobbyHostingHandler = NETcreateLobbyHostingHandler();
 
 		// Attempt to create game listing
-		if (lobby_disabled || !lobbyHostingHandler->createGameListing(getMultiStats(realSelectedPlayer).identity, gameDetails, hostJoinOptions, buildHostingConnectionDescriptions()))
+		if (NET_getLobbyDisabled() || !lobbyHostingHandler->createGameListing(getMultiStats(realSelectedPlayer).identity, gameDetails, hostJoinOptions, buildHostingConnectionDescriptions()))
 		{
 			handleLobbyHostingStatusIsKnown(nullopt);
 
-			if (lobby_disabled)
+			if (NET_DIRECT_JOIN_ONLY)
+			{
+				debug(LOG_INFO, "Direct join only: game not listed in the lobby.");
+				addConsoleMessage(_("Your game is not on a public list. Friends join with your IP address."), DEFAULT_JUSTIFY, NOTIFY_MESSAGE);
+			}
+			else if (lobby_disabled)
 			{
 				debug(LOG_INFO, "Multiplayer lobby support unavailable. Please update your client.");
 				ShowLobbyStatusMessage({_("Multiplayer lobby support unavailable. Please update your client.")});
@@ -3856,7 +3861,15 @@ static void NETallowJoining()
 							debug(LOG_NET, "writeAll to tmpSocket[%u] failed with error?: %d", i, writeResult.error().value());
 						}
 						NETlogEntry("Invalid game version", SYNC_FLAG, i);
-						NETaddSessionBanBadIP(tmp_connectState[i].ip);
+						if (major == NETGetMajorVersion())
+						{
+							// A friend with another build of this version: let them retry soon after updating
+							NETaddSessionBanBadIP(tmp_connectState[i].ip, std::chrono::seconds(4));
+						}
+						else
+						{
+							NETaddSessionBanBadIP(tmp_connectState[i].ip);
+						}
 						connectFailed = true;
 					}
 					if ((!connectFailed) && (!NET_HasAnyOpenSlots()))

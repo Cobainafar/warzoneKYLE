@@ -464,6 +464,10 @@ const std::vector<WZFile>& NET_getDownloadingWzFiles();
 void NET_addDownloadingWZFile(WZFile&& newFile);
 void NET_clearDownloadingWZFiles();
 
+// This version is for playing with friends: games are never listed in the official lobby,
+// nothing is requested from it, and players join with the host's IP address.
+constexpr bool NET_DIRECT_JOIN_ONLY = true;
+
 bool NET_getLobbyDisabled();
 const std::string& NET_getLobbyDisabledInfoLinkURL();
 void NET_setLobbyDisabled(const std::string& infoLinkURL);

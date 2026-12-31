@@ -5408,7 +5408,7 @@ bool WzMultiplayerOptionsTitleUI::startHost()
 		return false;
 	}
 
-	if (NET_getLobbyDisabled())
+	if (NET_getLobbyDisabled() && !NET_DIRECT_JOIN_ONLY)
 	{
 		displayLobbyDisabledNotification();
 	}
