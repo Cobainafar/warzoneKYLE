@@ -361,6 +361,7 @@ struct State
 	bool actingFastest = true;
 	uint32_t changedAt = 0;
 	std::set<uint32_t> stations;       // Structure ids
+	std::map<uint32_t, size_t> picks;  // Topics that the player picked for stations, by structure id
 	std::map<uint32_t, StationStatus> statuses;
 	std::set<size_t> reportedMissing;  // Topics for which the player has been told that a building is missing
 	uint32_t lastUpdate = 0;
@@ -462,13 +463,35 @@ std::set<size_t> contestedTopics(const ResearchSnapshot &snapshot)
 	return contested;
 }
 
+/// Whether the station is still on the topic that the player picked for it. Forgets the pick otherwise.
+bool hasPick(const STRUCTURE *facility)
+{
+	const auto pick = state.picks.find(facility->id);
+	if (pick == state.picks.end())
+	{
+		return false;
+	}
+	const RESEARCH *topic = currentTopic(facility);
+	if (topic == nullptr || topic->index != pick->second)
+	{
+		state.picks.erase(pick);
+		return false;
+	}
+	return true;
+}
+
 void updateStations()
 {
-	std::vector<STRUCTURE *> stations;
+	std::vector<STRUCTURE *> stations, picked;
 	ResearchSnapshot snapshot = readResearch();
 	for (STRUCTURE *facility : ownFacilities())
 	{
-		if (state.stations.count(facility->id) != 0)
+		const bool handPicked = hasPick(facility);
+		if (handPicked)
+		{
+			picked.push_back(facility);
+		}
+		if (!handPicked && state.stations.count(facility->id) != 0)
 		{
 			stations.push_back(facility);
 		}
@@ -480,6 +503,12 @@ void updateStations()
 		}
 	}
 	state.statuses.clear();
+	for (STRUCTURE *facility : picked)
+	{
+		StationStatus &status = state.statuses[facility->id];
+		status.text = WzString::format(_("%s, picked by you. Then it goes back to your goals."), researchTopicName(currentTopic(facility)->index).toUtf8().c_str());
+		status.needsPower = checkPowerRequest(facility) != -1;
+	}
 	if (stations.empty())
 	{
 		return;
@@ -559,9 +588,16 @@ void updateStations()
 
 	// Only one station at a time saves up for a tech, in order of importance.
 	// So the power is not spread over many techs, or spent on something cheap that matters less.
-	int64_t power = getPowerMinusQueued(selectedPlayer);
+	int64_t power = getPowerForNewRequest(selectedPlayer, PowerPriority::Research);
 	STRUCTURE *saving = nullptr;
 	size_t savingRank = 0;
+	for (STRUCTURE *facility : picked)
+	{
+		if (checkPowerRequest(facility) != -1)
+		{
+			saving = facility;  // What the player picked comes first.
+		}
+	}
 	for (STRUCTURE *facility : stations)
 	{
 		const RESEARCH *topic = currentTopic(facility);
@@ -691,6 +727,12 @@ void updateStations()
 	}
 }
 
+bool anyNeedsPlayer()
+{
+	const auto facilities = ownFacilities();
+	return std::any_of(facilities.begin(), facilities.end(), [](const STRUCTURE *facility) { return currentTopic(facility) == nullptr && !findsOwnResearch(facility); });
+}
+
 bool canShareGoals()
 {
 	return bMultiPlayer && NetPlay.bComms && !NETisReplay();
@@ -780,6 +822,8 @@ void setAuto(const STRUCTURE *facility, bool enable)
 	{
 		return;
 	}
+	const int prevState = intGetResearchState();
+	state.picks.erase(facility->id);
 	if (enable)
 	{
 		state.stations.insert(facility->id);
@@ -790,6 +834,37 @@ void setAuto(const STRUCTURE *facility, bool enable)
 		state.stations.erase(facility->id);
 		state.statuses.erase(facility->id);
 	}
+	intNotifyResearchButton(prevState);
+}
+
+void pickByHand(const STRUCTURE *facility, size_t topic)
+{
+	if (isAuto(facility))
+	{
+		state.picks[facility->id] = topic;
+		state.lastUpdate = 0;
+	}
+}
+
+void cancelledByHand(const STRUCTURE *facility)
+{
+	if (!isAuto(facility))
+	{
+		return;
+	}
+	if (hasPick(facility))
+	{
+		state.picks.erase(facility->id);
+	}
+	else
+	{
+		setAuto(facility, false);
+	}
+}
+
+bool findsOwnResearch(const STRUCTURE *facility)
+{
+	return isAuto(facility) && !state.goals.empty();
 }
 
 size_t autoCount()
@@ -830,6 +905,7 @@ std::vector<StationInfo> autoStations()
 			info.topic = topic->index;
 		}
 		info.needsPower = status(facilities[i]).needsPower;
+		info.handPicked = state.picks.count(facilities[i]->id) != 0;
 		info.slower = facilityRate(facilities[i]) < fastest;
 		result.push_back(info);
 	}
@@ -854,7 +930,12 @@ void update()
 		return;
 	}
 	state.lastUpdate = gameTime;
+	const bool hadGoals = !state.goals.empty();
 	removeFinishedGoals();
+	if (hadGoals && state.goals.empty() && anyNeedsPlayer())
+	{
+		intNotifyResearchButton(0);
+	}
 	if ((state.goals != state.actingGoals || state.fastest != state.actingFastest) && realTime - state.changedAt >= SETTLE_MS)
 	{
 		apply();
@@ -864,6 +945,61 @@ void update()
 		sendGoals();  // Again now and then, for teammates who became allies or rejoined later.
 	}
 	updateStations();
+}
+
+std::vector<GoalProgress> goalProgress()
+{
+	std::vector<GoalProgress> result;
+	if (state.goals.empty() || selectedPlayer >= MAX_PLAYERS)
+	{
+		return result;
+	}
+	const ResearchSnapshot snapshot = readResearch();
+	const size_t stations = std::min(autoCount(), MAX_GOALS);
+	ResearchPath::GoalPlan plan;
+	if (stations > 0)
+	{
+		plan = snapshot.plan(state.goals, stations, state.fastest);
+	}
+	for (size_t i = 0; i < state.goals.size(); ++i)
+	{
+		GoalProgress progress;
+		progress.topic = state.goals[i];
+		if (i < plan.goalMs.size())
+		{
+			progress.leftMs = plan.goalMs[i];
+		}
+		std::vector<bool> seen(asResearch.size(), false);
+		std::vector<size_t> open = {progress.topic};
+		seen[progress.topic] = true;
+		uint64_t total = 0, left = 0;
+		while (!open.empty())
+		{
+			const size_t topic = open.back();
+			open.pop_back();
+			total += asResearch[topic].researchPoints;
+			left += snapshot.topics[topic].completed ? 0 : snapshot.topics[topic].remainingPoints;
+			for (size_t prerequisite : snapshot.topics[topic].prerequisites)
+			{
+				if (!seen[prerequisite])
+				{
+					seen[prerequisite] = true;
+					open.push_back(prerequisite);
+				}
+			}
+		}
+		progress.percent = total > 0 ? static_cast<unsigned>((total - std::min(left, total)) * 100 / total) : 0;
+		for (const auto &status : state.statuses)
+		{
+			const int goal = status.second.goal;
+			if (status.second.needsPower && goal >= 0 && static_cast<size_t>(goal) < state.actingGoals.size() && state.actingGoals[goal] == progress.topic)
+			{
+				progress.needsPower = true;
+			}
+		}
+		result.push_back(progress);
+	}
+	return result;
 }
 
 std::vector<TeammateGoals> teammateGoals()
@@ -927,6 +1063,12 @@ bool save(const char *fileName)
 	root["goals"] = goals;
 	root["fastest"] = state.fastest;
 	root["stations"] = state.stations;
+	auto picks = nlohmann::json::object();
+	for (const auto &pick : state.picks)
+	{
+		picks[std::to_string(pick.first)] = asResearch[pick.second].id.toUtf8();
+	}
+	root["picks"] = picks;
 	return saveJSONToFile(root, fileName);
 }
 
@@ -959,6 +1101,13 @@ bool load(const char *fileName)
 		setGoals(goals);
 		state.fastest = root->value("fastest", true);
 		state.stations = root->value("stations", std::set<uint32_t>());
+		for (const auto &pick : root->value("picks", std::map<std::string, std::string>()))
+		{
+			if (const auto topic = findResearchTopic(pick.second))
+			{
+				state.picks[static_cast<uint32_t>(std::stoul(pick.first))] = *topic;
+			}
+		}
 	}
 	catch (const std::exception &e)
 	{

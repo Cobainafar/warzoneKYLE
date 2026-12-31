@@ -196,6 +196,15 @@ bool recvSyncOptChange(NETQUEUE queue)
 			debug(LOG_WZ, "Received formation speed limiting change for player: %d, from: %d", player, queue.index);
 			playerFormationSpeedLimiting[player] = (value != 0);
 			break;
+		case SYNC_OPT_POWER_PRIORITY:
+			if (value >= POWER_PRIORITY_COUNT)
+			{
+				debug(LOG_WARNING, "Invalid power priority %d for player %d", value, player);
+				syncDebug("Invalid power priority: %d", value);
+				return false;
+			}
+			setPowerPriority(player, static_cast<PowerPriority>(value));
+			break;
 		default:
 			debug(LOG_WARNING, "Sync opt change for player: %d, invalid sync opt type: %d", player, optType);
 			syncDebug("Invalid sync opt type: %d", optType);

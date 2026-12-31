@@ -4796,6 +4796,11 @@ static bool loadMainFileFinal(const std::string &fileName)
 			save.nextArrayItem();
 			continue;
 		}
+		const int powerPriority = save.value("powerPriority", 0).toInt();
+		if (powerPriority >= 0 && powerPriority < POWER_PRIORITY_COUNT)
+		{
+			setPowerPriority(index, static_cast<PowerPriority>(powerPriority));
+		}
 		auto value = save.value("recycled_droids").jsonValue();
 		for (const auto &v : value)
 		{
@@ -4878,6 +4883,7 @@ static bool writeMainFile(const std::string &fileName, SDWORD saveType)
 	{
 		save.setValue("index", i);
 		save.setValue("power", getPower(i));
+		save.setValue("powerPriority", static_cast<int>(getPowerPriority(i)));
 		save.setVector2i("iTranspEntryTile", Vector2i(mission.iTranspEntryTileX[i], mission.iTranspEntryTileY[i]));
 		save.setVector2i("iTranspExitTile", Vector2i(mission.iTranspExitTileX[i], mission.iTranspExitTileY[i]));
 		save.setValue("aDefaultSensor", aDefaultSensor[i]);

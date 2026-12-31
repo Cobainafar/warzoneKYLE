@@ -1,0 +1,311 @@
+/*
+	This file is part of Warzone 2100.
+	Copyright (C) 2026  Warzone 2100 Project
+
+	Warzone 2100 is free software; you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation; either version 2 of the License, or
+	(at your option) any later version.
+
+	Warzone 2100 is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with Warzone 2100; if not, write to the Free Software
+	Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
+*/
+/** @file
+ *  Small additions to the in-game display. See hudextras.h.
+ */
+
+#include "hudextras.h"
+
+#include "lib/framework/frame.h"
+#include "lib/framework/i18n.h"
+#include "lib/framework/wzapp.h"
+#include "lib/ivis_opengl/pieblitfunc.h"
+#include "lib/ivis_opengl/piepalette.h"
+#include "lib/ivis_opengl/screen.h"
+#include "lib/netplay/netplay.h"
+#include "lib/widget/button.h"
+#include "lib/widget/paragraph.h"
+#include "../autoresearch.h"
+#include "../display3d.h"
+#include "../hci.h"
+#include "../multiplay.h"
+#include "../power.h"
+#include "../radar.h"
+#include "../screens/techtreescreen.h"
+
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <vector>
+
+namespace
+{
+
+bool isPlaying()
+{
+	return selectedPlayer < MAX_PLAYERS && !NETisReplay() && !(bMultiPlayer && NetPlay.players[selectedPlayer].isSpectator);
+}
+
+WzString shortened(WzString name, int available)
+{
+	if (static_cast<int>(iV_GetTextWidth(name, font_small)) <= available)
+	{
+		return name;
+	}
+	while (!name.isEmpty() && static_cast<int>(iV_GetTextWidth(name + "...", font_small)) > available)
+	{
+		name.truncate(name.length() - 1);
+	}
+	return name + "...";
+}
+
+/// Next to the power bar: click to choose what gets power first
+class PowerPriorityButton: public W_BUTTON
+{
+public:
+	PowerPriorityButton(const std::shared_ptr<WIDGET> &_powerBar): powerBar(_powerBar)
+	{
+		style |= WBUT_SECONDARY;
+	}
+
+	std::string getTip() override
+	{
+		std::string tip;
+		switch (shown())
+		{
+		case PowerPriority::Balanced: tip = _("Power goes to whatever asked first."); break;
+		case PowerPriority::Research: tip = _("Research gets power first. Production and building wait while it saves up."); break;
+		case PowerPriority::Production: tip = _("Production gets power first. Research and building wait while it saves up."); break;
+		case PowerPriority::Building: tip = _("Building gets power first. Research and production wait while it saves up."); break;
+		}
+		return tip + "\n" + _("Click to change what comes first.");
+	}
+
+	bool hitTest(int x, int y) const override
+	{
+		return isShown() && W_BUTTON::hitTest(x, y);
+	}
+
+	void released(W_CONTEXT *context, WIDGET_KEY key) override
+	{
+		const bool wasDown = (getState() & WBUT_DOWN) != 0;
+		W_BUTTON::released(context, key);
+		if (!wasDown || !isPlaying())
+		{
+			return;
+		}
+		const unsigned step = key == WKEY_SECONDARY ? POWER_PRIORITY_COUNT - 1 : 1;
+		const auto next = static_cast<PowerPriority>((static_cast<unsigned>(shown()) + step) % POWER_PRIORITY_COUNT);
+		if (sendPowerPriority(selectedPlayer, next))
+		{
+			wanted = next;
+		}
+	}
+
+protected:
+	void run(W_CONTEXT *context) override
+	{
+		W_BUTTON::run(context);
+		text.tick();
+		if (isPlaying() && wanted == getPowerPriority(selectedPlayer))
+		{
+			wanted.reset();
+		}
+	}
+
+	void display(int xOffset, int yOffset) override
+	{
+		if (!isShown())
+		{
+			return;
+		}
+		static const std::array<PIELIGHT, POWER_PRIORITY_COUNT> COLOURS = {{
+			pal_RGBA(195, 200, 236, 255), pal_RGBA(125, 255, 138, 255), pal_RGBA(120, 190, 255, 255), pal_RGBA(255, 176, 72, 255)
+		}};
+		const PowerPriority priority = shown();
+		const PIELIGHT colour = COLOURS[static_cast<size_t>(priority)];
+		const int x0 = x() + xOffset, y0 = y() + yOffset;
+		pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(28, 24, 80, 255));
+		if ((getState() & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0)
+		{
+			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 50));
+		}
+		iV_Box(x0, y0, x0 + width(), y0 + height(), colour);
+		const char *label = "";
+		switch (priority)
+		{
+		case PowerPriority::Balanced: label = _("Balanced"); break;
+		case PowerPriority::Research: label = _("Research first"); break;
+		case PowerPriority::Production: label = _("Production first"); break;
+		case PowerPriority::Building: label = _("Building first"); break;
+		}
+		text.setText(WzString::fromUtf8(label), font_small);
+		text->render(x0 + (width() - text->width()) / 2, y0 + (height() - text->lineSize()) / 2 - text->aboveBase(), colour);
+	}
+
+private:
+	bool isShown() const
+	{
+		const auto bar = powerBar.lock();
+		return bar != nullptr && bar->visible() && isPlaying();
+	}
+
+	PowerPriority shown() const
+	{
+		return wanted.value_or(isPlaying() ? getPowerPriority(selectedPlayer) : PowerPriority::Balanced);
+	}
+
+	std::weak_ptr<WIDGET> powerBar;
+	std::optional<PowerPriority> wanted;  ///< Until the change has reached the game
+	WzCachedText text;
+};
+
+/// Above the minimap: how far the research goals are
+class ResearchGoalsPanel: public W_BUTTON
+{
+	static constexpr int WIDTH = 236;
+	static constexpr int LINE_HEIGHT = 23;
+	static constexpr int PADDING = 3;
+	static constexpr int GAP = 8;
+	static constexpr unsigned REFRESH_MS = 1000;
+
+public:
+	ResearchGoalsPanel()
+	{
+		addOnClickHandler([](W_BUTTON &) { widgScheduleTask([]() { toggleTechTreeScreen(); }); });
+	}
+
+	std::string getTip() override
+	{
+		std::string tip = _("Your research goals. Click to open the tech tree.");
+		for (const Line &line : lines)
+		{
+			tip += "\n" + astringf(_("%s: %u%% of its research done"), researchTopicName(line.progress.topic).toUtf8().c_str(), line.progress.percent);
+		}
+		return tip;
+	}
+
+	bool hitTest(int x, int y) const override
+	{
+		return !lines.empty() && W_BUTTON::hitTest(x, y);
+	}
+
+protected:
+	void run(W_CONTEXT *context) override
+	{
+		W_BUTTON::run(context);
+		if (!isPlaying())
+		{
+			lines.clear();
+			return;
+		}
+		if (realTime - lastRefresh >= REFRESH_MS || shownGoals != AutoResearch::goals())
+		{
+			refresh();
+		}
+		for (Line &line : lines)
+		{
+			line.name.tick();
+			line.time.tick();
+		}
+		const int panelHeight = static_cast<int>(lines.size()) * LINE_HEIGHT + PADDING * 2;
+		const int screenWidth = pie_GetVideoBufferWidth();
+		const int left = std::min(radarMiddle() - WIDTH / 2, screenWidth - WIDTH - GAP);
+		const int bottom = radarVisible() ? radarTop() - GAP : pie_GetVideoBufferHeight() - GAP * 3;
+		setGeometry(std::max(left, 0), std::max(bottom - panelHeight, 0), WIDTH, panelHeight);
+	}
+
+	void display(int xOffset, int yOffset) override
+	{
+		if (lines.empty())
+		{
+			return;
+		}
+		const int x0 = x() + xOffset, y0 = y() + yOffset;
+		const bool highlighted = (getState() & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0;
+		pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), highlighted ? pal_RGBA(38, 34, 98, 230) : pal_RGBA(20, 17, 62, 209));
+		iV_Box(x0, y0, x0 + width(), y0 + height(), pal_RGBA(124, 132, 214, 255));
+		for (size_t i = 0; i < lines.size(); ++i)
+		{
+			Line &line = lines[i];
+			const PIELIGHT colour = researchGoalColour(static_cast<int>(i));
+			const int top = y0 + PADDING + static_cast<int>(i) * LINE_HEIGHT;
+			const int textLeft = x0 + 16, right = x0 + width() - 8;
+			pie_UniTransBoxFill(x0 + 5, top + 2, x0 + 9, top + LINE_HEIGHT - 3, colour);
+			line.name->render(textLeft, top + 1 - line.name->aboveBase(), WZCOL_TEXT_BRIGHT);
+			line.time->render(right - line.time->width(), top + 1 - line.time->aboveBase(), line.timeColour);
+			const int barTop = top + LINE_HEIGHT - 8;
+			pie_UniTransBoxFill(textLeft, barTop, right, barTop + 5, pal_RGBA(10, 9, 32, 255));
+			iV_Box(textLeft, barTop, right, barTop + 5, pal_RGBA(74, 77, 120, 255));
+			const int filled = (right - textLeft - 2) * static_cast<int>(line.progress.percent) / 100;
+			if (filled > 0)
+			{
+				pie_UniTransBoxFill(textLeft + 1, barTop + 1, textLeft + 1 + filled, barTop + 4, colour);
+			}
+		}
+	}
+
+private:
+	struct Line
+	{
+		AutoResearch::GoalProgress progress;
+		WzCachedText name, time;
+		PIELIGHT timeColour;
+	};
+
+	void refresh()
+	{
+		lastRefresh = realTime;
+		shownGoals = AutoResearch::goals();
+		const auto progress = AutoResearch::goalProgress();
+		const bool anyAuto = AutoResearch::autoCount() > 0;
+		lines.resize(progress.size());
+		for (size_t i = 0; i < progress.size(); ++i)
+		{
+			Line &line = lines[i];
+			line.progress = progress[i];
+			line.timeColour = pal_RGBA(255, 212, 92, 255);
+			WzString time;
+			if (progress[i].needsPower)
+			{
+				time = WzString::fromUtf8(_("No power"));
+				line.timeColour = pal_RGBA(255, 176, 32, 255);
+			}
+			else if (!anyAuto)
+			{
+				time = WzString::fromUtf8(_("Auto is off"));
+				line.timeColour = pal_RGBA(185, 187, 223, 255);
+			}
+			else
+			{
+				time = progress[i].leftMs.has_value() ? formatResearchTime(*progress[i].leftMs) : WzString::fromUtf8(_("Blocked"));
+			}
+			line.time.setText(time, font_small);
+			const int available = WIDTH - 16 - 8 - 8 - line.time->width();
+			line.name.setText(shortened(researchTopicName(progress[i].topic), available), font_small);
+		}
+	}
+
+	std::vector<Line> lines;
+	std::vector<size_t> shownGoals;
+	unsigned lastRefresh = 0;
+};
+
+} // anonymous namespace
+
+void addHudExtras(const std::shared_ptr<WIDGET> &parent, const std::shared_ptr<WIDGET> &powerBar)
+{
+	auto priority = std::make_shared<PowerPriorityButton>(powerBar);
+	priority->setCalcLayout(LAMBDA_CALCLAYOUT_SIMPLE({
+		psWidget->setGeometry(POW_X + POW_BARWIDTH + 12, POW_Y - 3, 92, 16);
+	}));
+	parent->attach(priority);
+
+	parent->attach(std::make_shared<ResearchGoalsPanel>());
+}

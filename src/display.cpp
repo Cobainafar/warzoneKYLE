@@ -1368,6 +1368,73 @@ static FLAG_POSITION flagPos;
 static int flagStructId;
 static bool flagReposVarsValid;
 static bool flagReposFinished;
+static uint8_t flagSharedTypes = DELIVER_NONE;
+
+static bool isSharedDelivery(const FLAG_POSITION *psFlag, uint8_t types)
+{
+	if (psFlag->type != POS_DELIVERY)
+	{
+		return false;
+	}
+	switch (psFlag->factoryType)
+	{
+	case FACTORY_FLAG: return (types & DELIVER_VEHICLES) != 0;
+	case CYBORG_FLAG: return (types & DELIVER_CYBORGS) != 0;
+	case VTOL_FLAG: return (types & DELIVER_VTOLS) != 0;
+	default: return false;
+	}
+}
+
+size_t countDeliveryFactories(uint8_t types)
+{
+	if (selectedPlayer >= MAX_PLAYERS)
+	{
+		return 0;
+	}
+	const auto &flags = apsFlagPosLists[selectedPlayer];
+	return std::count_if(flags.begin(), flags.end(), [types](const FLAG_POSITION *psFlag) { return isSharedDelivery(psFlag, types); });
+}
+
+uint8_t sharedDeliveryRepos()
+{
+	return flagReposVarsValid ? flagSharedTypes : static_cast<uint8_t>(DELIVER_NONE);
+}
+
+void startSharedDeliveryPosition(uint8_t types)
+{
+	ASSERT_OR_RETURN(, selectedPlayer < MAX_PLAYERS, "Invalid player (selectedPlayer: %" PRIu32 ")", selectedPlayer);
+	if (tryingToGetLocation())
+	{
+		return;
+	}
+	for (FLAG_POSITION *psFlag : apsFlagPosLists[selectedPlayer])
+	{
+		if (isSharedDelivery(psFlag, types) && findDeliveryFactory(psFlag) != nullptr)
+		{
+			startDeliveryPosition(psFlag);
+			flagSharedTypes = types;
+			return;
+		}
+	}
+}
+
+/// Every factory in the group delivers to the chosen place, instead of just the one.
+static void finishSharedDelivery()
+{
+	unsigned moved = 0;
+	for (FLAG_POSITION *psFlag : apsFlagPosLists[selectedPlayer])
+	{
+		STRUCTURE *psFactory = isSharedDelivery(psFlag, flagSharedTypes) ? findDeliveryFactory(psFlag) : nullptr;
+		if (psFactory == nullptr)
+		{
+			continue;
+		}
+		assignFactoryCommandDroid(psFactory, nullptr);  // Or else its units would still go to the commander
+		setAssemblyPoint(psFlag, flagPos.coords.x, flagPos.coords.y, selectedPlayer, true);
+		++moved;
+	}
+	addConsoleMessage(astringf(_("Waypoint set for %u factories."), moved).c_str(), DEFAULT_JUSTIFY, SYSTEM_MESSAGE);
+}
 
 void startDeliveryPosition(FLAG_POSITION *psFlag)
 {
@@ -1399,6 +1466,7 @@ void startDeliveryPosition(FLAG_POSITION *psFlag)
 	}
 	flagReposVarsValid = true;
 	flagReposFinished = false;
+	flagSharedTypes = DELIVER_NONE;
 
 	triggerEvent(TRIGGER_DELIVERY_POINT_MOVING, psStruct);
 }
@@ -1415,7 +1483,11 @@ void finishDeliveryPosition()
 	{
 		flagReposVarsValid = false;
 		psStruct = IdToStruct(flagStructId, selectedPlayer);
-		if (psStruct)
+		if (flagSharedTypes != DELIVER_NONE)
+		{
+			finishSharedDelivery();
+		}
+		else if (psStruct)
 		{
 			if (psStruct->isFactory() && psStruct->pFunctionality
 				&& psStruct->pFunctionality->factory.psAssemblyPoint)
@@ -1462,7 +1534,7 @@ bool deliveryReposValid()
 	for (const auto& psFlag : apsFlagPosLists[selectedPlayer])
 	{
 		Vector2i flagTile = map_coord(psFlag->coords.xy());
-		if (flagTile == map)
+		if (flagTile == map && !isSharedDelivery(psFlag, flagSharedTypes))
 		{
 			return false;
 		}

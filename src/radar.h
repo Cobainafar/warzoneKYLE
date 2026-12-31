@@ -64,6 +64,8 @@ extern bool radarRotationArrow;
 void radarInitVars();			///< Recalculate minimap variables. For initialization code only.
 
 std::shared_ptr<WIDGET> getRadarWidget();
+int radarTop();				///< Highest point on the screen that the minimap reaches, whichever way it is turned.
+int radarMiddle();			///< Horizontal centre of the minimap on the screen.
 bool isMouseOverRadar();
 bool isRadarDragging();
 

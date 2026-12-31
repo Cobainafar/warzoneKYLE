@@ -203,6 +203,19 @@ BASE_OBJECT	*mouseTarget();
 
 void cancelDeliveryRepos();
 void startDeliveryPosition(FLAG_POSITION *psFlag);
+
+/// Kinds of factories that can share one delivery point
+enum SharedDeliveryTypes : uint8_t
+{
+	DELIVER_NONE     = 0,
+	DELIVER_VEHICLES = 1,
+	DELIVER_CYBORGS  = 2,
+	DELIVER_VTOLS    = 4,
+	DELIVER_ALL      = DELIVER_VEHICLES | DELIVER_CYBORGS | DELIVER_VTOLS
+};
+size_t countDeliveryFactories(uint8_t types);
+void startSharedDeliveryPosition(uint8_t types);  ///< Moves the delivery points of all these factories to one place.
+uint8_t sharedDeliveryRepos();                    ///< Which of them are being moved together right now
 bool deliveryReposValid();
 void processDeliveryRepos();
 void renderDeliveryRepos(const glm::mat4 &viewMatrix, const glm::mat4 &perspectiveViewMatrix);

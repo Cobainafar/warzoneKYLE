@@ -155,7 +155,8 @@ enum MESSAGE_TYPES
 
 enum SYNC_OPT_TYPES
 {
-	SYNC_OPT_FORMATION_SPEED_LIMITING = 1
+	SYNC_OPT_FORMATION_SPEED_LIMITING = 1,
+	SYNC_OPT_POWER_PRIORITY = 2
 };
 
 #define SYNC_FLAG 0x10000000	//special flag used for logging. (Not sure what this is. Was added in trunk, NUM_GAME_PACKETS not in newnet.)

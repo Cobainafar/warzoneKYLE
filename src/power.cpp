@@ -30,6 +30,7 @@
 #include "lib/sound/audio.h"
 #include "objmem.h"
 #include "frontend.h"
+#include "lib/netplay/netplay.h"
 #include "lib/netplay/sync_debug.h"
 #include "multiplay.h"
 #include "multiint.h"
@@ -59,6 +60,7 @@ struct PowerRequest
 {
 	int64_t  amount;              ///< Amount of power being requested.
 	unsigned id;                  ///< Structure which is requesting power.
+	PowerPriority kind;           ///< What the power is for. Never Balanced.
 };
 
 struct PlayerPower
@@ -71,6 +73,7 @@ struct PlayerPower
 	int64_t extractedPower;                ///< Total amount of extracted power in this game.
 	int64_t wastedPower;                   ///< Total amount of wasted power in this game.
 	int64_t powerGeneratedLastUpdate;      ///< The power generated the last time updatePlayerPower was called for this player
+	PowerPriority priority;                ///< Requests of this kind are paid before all others.
 };
 
 static PlayerPower asPower[MAX_PLAYERS];
@@ -106,27 +109,83 @@ void clearPlayerPower()
 		asPower[player].powerQueue.clear();
 		asPower[player].maxStorage = MAX_POWER * FP_ONE;
 		asPower[player].powerGeneratedLastUpdate = 0;
+		asPower[player].priority = PowerPriority::Balanced;
 	}
 }
 
-/// Returns true iff the power is available. New requests replace old ones (without losing the position in the queue).
-static bool addPowerRequest(unsigned player, unsigned id, int64_t amount)
+PowerPriority getPowerPriority(unsigned player)
 {
-	PlayerPower *p = &asPower[player];
+	ASSERT_OR_RETURN(PowerPriority::Balanced, player < MAX_PLAYERS, "Invalid player (%u)", player);
+	return asPower[player].priority;
+}
 
-	int64_t requiredPower = amount;
-	size_t n;
-	for (n = 0; n < p->powerQueue.size() && p->powerQueue[n].id != id; ++n)
+void setPowerPriority(unsigned player, PowerPriority priority)
+{
+	ASSERT_OR_RETURN(, player < MAX_PLAYERS, "Invalid player (%u)", player);
+	syncDebug("setPowerPriority%u %u->%u", player, static_cast<unsigned>(asPower[player].priority), static_cast<unsigned>(priority));
+	asPower[player].priority = priority;
+}
+
+bool sendPowerPriority(unsigned player, PowerPriority priority)
+{
+	ASSERT_OR_RETURN(false, player < MAX_PLAYERS, "Invalid player (%u)", player);
+	if (!myResponsibility(player))
 	{
-		requiredPower += p->powerQueue[n].amount;
+		return false;
+	}
+	uint8_t messagePlayer = static_cast<uint8_t>(player);
+	uint8_t optType = SYNC_OPT_POWER_PRIORITY;
+	uint8_t value = static_cast<uint8_t>(priority);
+	auto w = NETbeginEncode(NETgameQueue(player), GAME_SYNC_OPT_CHANGE);
+	NETuint8_t(w, messagePlayer);
+	NETuint8_t(w, optType);
+	NETuint8_t(w, value);
+	return NETend(w);
+}
+
+static PowerPriority powerRequestKind(const STRUCTURE *psStruct)
+{
+	if (psStruct->status != SS_BUILT)
+	{
+		return PowerPriority::Building;  // Also when adding a module
+	}
+	return psStruct->pStructureType->type == REF_RESEARCH ? PowerPriority::Research : PowerPriority::Production;
+}
+
+/// Total of request n, and all requests that are paid before it.
+static int64_t powerRequiredUpTo(const PlayerPower &p, size_t n)
+{
+	const bool first = p.powerQueue[n].kind == p.priority;
+	int64_t requiredPower = p.powerQueue[n].amount;
+	for (size_t i = 0; i < p.powerQueue.size(); ++i)
+	{
+		const bool otherFirst = p.powerQueue[i].kind == p.priority;
+		if (i != n && (otherFirst == first ? i < n : otherFirst))
+		{
+			requiredPower += p.powerQueue[i].amount;
+		}
+	}
+	return requiredPower;
+}
+
+/// Returns true iff the power is available. New requests replace old ones (without losing the position in the queue).
+static bool addPowerRequest(const STRUCTURE *psStruct, int64_t amount)
+{
+	PlayerPower *p = &asPower[psStruct->player];
+
+	size_t n = 0;
+	while (n < p->powerQueue.size() && p->powerQueue[n].id != psStruct->id)
+	{
+		++n;
 	}
 	if (n == p->powerQueue.size())
 	{
 		p->powerQueue.resize(n + 1);
-		p->powerQueue[n].id = id;
+		p->powerQueue[n].id = psStruct->id;
 	}
 	p->powerQueue[n].amount = amount;
-	return requiredPower <= p->currentPower;
+	p->powerQueue[n].kind = powerRequestKind(psStruct);
+	return powerRequiredUpTo(*p, n) <= p->currentPower;
 }
 
 void delPowerRequest(STRUCTURE *psStruct)
@@ -149,12 +208,11 @@ static int64_t checkPrecisePowerRequest(const STRUCTURE *psStruct)
 	ASSERT_NOT_NULLPTR_OR_RETURN(-1, psStruct);
 	PlayerPower const *p = &asPower[psStruct->player];
 
-	int64_t requiredPower = 0;
 	for (size_t n = 0; n < p->powerQueue.size(); ++n)
 	{
-		requiredPower += p->powerQueue[n].amount;
 		if (p->powerQueue[n].id == psStruct->id)
 		{
+			const int64_t requiredPower = powerRequiredUpTo(*p, n);
 			if (requiredPower <= p->currentPower)
 			{
 				return -1;  // Have enough power.
@@ -372,6 +430,24 @@ int32_t getPowerMinusQueued(unsigned player)
 	return (asPower[player].currentPower - getPreciseQueuedPower(player)) / FP_ONE;
 }
 
+int32_t getPowerForNewRequest(unsigned player, PowerPriority kind)
+{
+	if (player >= MAX_PLAYERS)
+	{
+		return 0;
+	}
+	const PlayerPower &p = asPower[player];
+	int64_t power = p.currentPower;
+	for (const PowerRequest &request : p.powerQueue)
+	{
+		if (kind != p.priority || request.kind == kind)
+		{
+			power -= request.amount;
+		}
+	}
+	return static_cast<int32_t>(power / FP_ONE);
+}
+
 /// Get the approximate power generated per second for the specified player (for display purposes - not to be used for calculations)
 std::string getApproxPowerGeneratedPerSecForDisplay(unsigned player)
 {
@@ -396,7 +472,7 @@ bool requestPrecisePowerFor(STRUCTURE *psStruct, int64_t amount)
 		return true;
 	}
 
-	bool haveEnoughPower = addPowerRequest(psStruct->player, psStruct->id, amount);
+	bool haveEnoughPower = addPowerRequest(psStruct, amount);
 	if (haveEnoughPower)
 	{
 		// you can have it

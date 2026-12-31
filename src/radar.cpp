@@ -255,6 +255,17 @@ bool InitRadar()
 	return true;
 }
 
+int radarTop()
+{
+	const double reach = rotateRadar ? sqrt(double(radarWidth * radarWidth + radarHeight * radarHeight)) : double(radarHeight);
+	return radarCenterY - static_cast<int>(ceil(reach / 2));
+}
+
+int radarMiddle()
+{
+	return radarCenterX;
+}
+
 bool resizeRadar()
 {
 	radarBitmap.clear();

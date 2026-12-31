@@ -26,6 +26,8 @@
 #include "../mission.h"
 #include "../qtscript.h"
 #include "../display3d.h"
+#include "../display.h"
+#include "groups.h"
 
 STRUCTURE *ManufactureController::highlightedFactory = nullptr;
 static const uint8_t nullBrainComponent = 0; // "0" to reference "NULLxxx" components
@@ -600,6 +602,56 @@ private:
 	size_t manufactureOptionIndex;
 };
 
+/// Lets all factories of a kind deliver to the same place
+class SharedDeliveryButton: public W_BUTTON
+{
+public:
+	SharedDeliveryButton(const char *_label, const char *tip, uint8_t _types)
+		: label(WzString::fromUtf8(_label))
+		, types(_types)
+	{
+		setTip(std::string(tip));
+		addOnClickHandler([](W_BUTTON &button) {
+			const uint8_t types = static_cast<SharedDeliveryButton &>(button).types;
+			if (sharedDeliveryRepos() == types)
+			{
+				cancelDeliveryRepos();
+			}
+			else if (countDeliveryFactories(types) > 0)
+			{
+				startSharedDeliveryPosition(types);
+			}
+		});
+	}
+
+protected:
+	void display(int xOffset, int yOffset) override
+	{
+		const int x0 = x() + xOffset, y0 = y() + yOffset;
+		const bool available = countDeliveryFactories(types) > 0;
+		const bool placing = sharedDeliveryRepos() == types;
+		pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), placing ? pal_RGBA(96, 78, 24, 255) : pal_RGBA(28, 24, 80, 255));
+		if (available && (getState() & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0)
+		{
+			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 50));
+		}
+		iV_Box(x0, y0, x0 + width(), y0 + height(), placing ? pal_RGBA(255, 212, 92, 255) : pal_RGBA(109, 114, 180, 255));
+		text.setText(placing ? WzString::fromUtf8(_("Click map")) : label, font_small);
+		text->render(x0 + (width() - text->width()) / 2, y0 + (height() - text->lineSize()) / 2 - text->aboveBase(),
+		             placing ? pal_RGBA(255, 233, 168, 255) : available ? WZCOL_TEXT_BRIGHT : pal_RGBA(120, 124, 160, 255));
+	}
+
+	void run(W_CONTEXT *) override
+	{
+		text.tick();
+	}
+
+private:
+	WzString label;
+	uint8_t types;
+	WzCachedText text;
+};
+
 class ManufactureObjectsForm: public ObjectsForm
 {
 private:
@@ -633,6 +685,41 @@ protected:
 	}
 
 private:
+	static constexpr int SHARED_HEIGHT = 18;  // Added at the top, above the tabs
+
+	void initialize()
+	{
+		BaseWidget::initialize();
+		setCalcLayout(LAMBDA_CALCLAYOUT_SIMPLE({
+			psWidget->setGeometry(OBJ_BACKX, OBJ_BACKY - (getGroupButtonEnabled() ? 80 : 0) - SHARED_HEIGHT, OBJ_BACKWIDTH, OBJ_BACKHEIGHT + SHARED_HEIGHT);
+		}));
+		objectsList->setCalcLayout(LAMBDA_CALCLAYOUT_SIMPLE({
+			auto list = static_cast<IntListTabWidget *>(psWidget);
+			const int listWidth = OBJ_BUTWIDTH * 5 + STAT_GAP * 4;
+			list->setChildSize(OBJ_BUTWIDTH, OBJ_BUTHEIGHT * 2);
+			list->setChildSpacing(OBJ_GAP, OBJ_GAP);
+			list->setGeometry((OBJ_BACKWIDTH - listWidth) / 2, OBJ_TABY + SHARED_HEIGHT, listWidth, OBJ_BACKHEIGHT - OBJ_TABY);
+		}));
+
+		const std::array<std::shared_ptr<SharedDeliveryButton>, 4> buttons = {
+			std::make_shared<SharedDeliveryButton>(_("Vehicles"), _("Set one waypoint for all vehicle factories"), DELIVER_VEHICLES),
+			std::make_shared<SharedDeliveryButton>(_("Cyborgs"), _("Set one waypoint for all cyborg factories"), DELIVER_CYBORGS),
+			std::make_shared<SharedDeliveryButton>(_("VTOLs"), _("Set one waypoint for all VTOL factories"), DELIVER_VTOLS),
+			std::make_shared<SharedDeliveryButton>(_("All units"), _("Set one waypoint for all factories"), DELIVER_ALL)
+		};
+		auto label = std::make_shared<W_LABEL>();
+		attach(label);
+		label->setGeometry(6, 3, 52, 16);
+		label->setFont(font_small, pal_RGBA(195, 200, 236, 255));
+		label->setString(WzString::fromUtf8(_("Waypoint:")));
+		constexpr int WIDTH = 59;
+		for (size_t i = 0; i < buttons.size(); ++i)
+		{
+			attach(buttons[i]);
+			buttons[i]->setGeometry(60 + static_cast<int>(i) * (WIDTH + 2), 3, WIDTH, 16);
+		}
+	}
+
 	std::shared_ptr<ManufactureController> controller;
 };
 

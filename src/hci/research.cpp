@@ -149,17 +149,17 @@ void ResearchController::startResearch(RESEARCH &research)
 
 	ASSERT_NOT_NULLPTR_OR_RETURN(, facility);
 	auto psResFacilty = &facility->pFunctionality->researchFacility;
-	AutoResearch::setAuto(facility, false);  // The player has other plans for it
+	AutoResearch::pickByHand(facility, research.index);  // Before going back to the goals
 
 	if (psResFacilty->psSubject)
 	{
-		cancelResearch(facility);
+		::cancelResearch(facility, ModeQueue);
 	}
 
 	STRUCTURE *psLab = findResearchingFacilityByResearchIndex(selectedPlayer, research.ref - STAT_RESEARCH);
 	if (psLab != nullptr)
 	{
-		cancelResearch(psLab); //Clear it out of this lab as we are now researching it in another.
+		::cancelResearch(psLab, ModeQueue); //Clear it out of this lab as we are now researching it in another.
 	}
 
 	// Say that we want to do research [sic].
@@ -905,7 +905,7 @@ std::shared_ptr<StatsForm> ResearchController::makeStatsForm()
 
 void ResearchController::cancelResearch(STRUCTURE *facility)
 {
-	AutoResearch::setAuto(facility, false);
+	AutoResearch::cancelledByHand(facility);
 	::cancelResearch(facility, ModeQueue);
 }
 
@@ -916,9 +916,9 @@ void ResearchController::requestResearchCancellation(STRUCTURE *facility)
 		return;
 	}
 
-	AutoResearch::setAuto(facility, false);
 	if (!StructureIsOnHoldPending(facility))
 	{
+		AutoResearch::setAuto(facility, false);
 		holdResearch(facility, ModeQueue);
 		return;
 	}

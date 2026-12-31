@@ -1,4 +1,5 @@
 var lastHitTime = 0;
+var baseWarnings = []; // where and when the player was last warned about attacks on structures
 var cheatmode = false;
 var mainReticule = false;
 var oilDrumData = {

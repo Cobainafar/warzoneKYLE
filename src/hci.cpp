@@ -82,6 +82,8 @@
 #include "hci/commander.h"
 #include "notifications.h"
 #include "hci/groups.h"
+#include "hci/hudextras.h"
+#include "autoresearch.h"
 #include "screens/chatscreen.h"
 #include "screens/guidescreen.h"
 #include "screens/techtreescreen.h"
@@ -1176,7 +1178,7 @@ void intDoScreenRefresh()
 			((ListTabWidget *)widgGetFromID(psWScreen, IDSTAT_TABFORM))->setCurrentPage(statMajor);
 		}
 
-		if (psFlag != nullptr)
+		if (psFlag != nullptr && sharedDeliveryRepos() == DELIVER_NONE)
 		{
 			// need to restart the delivery point position
 			startDeliveryPosition(psFlag);
@@ -2418,6 +2420,8 @@ bool intAddPower()
 	ASSERT_NOT_NULLPTR_OR_RETURN(false, psWScreen->psForm);
 	psWScreen->psForm->attach(psBarGraph);
 
+	addHudExtras(psWScreen->psForm, psBarGraph);
+
 	powerBarUp = true;
 	return true;
 }
@@ -2988,7 +2992,8 @@ int intGetResearchState()
 		{
 			if (psStruct->pStructureType->type == REF_RESEARCH &&
 				psStruct->status == SS_BUILT &&
-				getResearchStats(psStruct) == nullptr)
+				getResearchStats(psStruct) == nullptr &&
+				!AutoResearch::findsOwnResearch(psStruct))
 			{
 				resFree = true;
 				break;
@@ -3026,7 +3031,7 @@ void intNotifyResearchButton(int prevState)
 		// Set the research reticule button to flash.
 		flashReticuleButton(IDRET_RESEARCH);
 	}
-	else if (newState == 0 && prevState > 0)
+	else if (newState == 0)
 	{
 		stopReticuleButtonFlash(IDRET_RESEARCH);
 	}

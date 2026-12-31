@@ -1564,7 +1564,11 @@ protected:
 		{
 			const bool real = station < data->autoStations.size();
 			WzString name = WzString::format(_("Station %u"), static_cast<unsigned>(real ? data->autoStations[station].number : station + 1));
-			if (real && data->autoStations[station].slower)
+			if (real && data->autoStations[station].handPicked)
+			{
+				name += WzString::fromUtf8(" ") + WzString::fromUtf8(_("(your pick first)"));
+			}
+			else if (real && data->autoStations[station].slower)
 			{
 				name += WzString::fromUtf8(_(" (slower)"));
 			}
