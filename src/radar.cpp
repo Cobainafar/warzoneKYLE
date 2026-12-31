@@ -262,6 +262,13 @@ int radarTop()
 	return radarCenterY - static_cast<int>(ceil(reach / 2));
 }
 
+int radarLeft()
+{
+	const double angle = rotateRadar ? glm::radians(UNDEG(playerPos.r.y)) : 0.;
+	const double reach = std::abs(radarWidth * cos(angle)) + std::abs(radarHeight * sin(angle));
+	return radarCenterX - static_cast<int>(ceil(reach / 2));
+}
+
 int radarMiddle()
 {
 	return radarCenterX;

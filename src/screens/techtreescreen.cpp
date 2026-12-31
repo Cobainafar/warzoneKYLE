@@ -571,6 +571,7 @@ public:
 	PIELIGHT headingColour = colourText();
 	PIELIGHT detailColour = colourGold();
 	int star = -1;          ///< 0 and 1 draw a star instead of text
+	int arrow = 0;          ///< -1 draws an arrow that points up instead of text, 1 one that points down
 
 protected:
 	void display(int xOffset, int yOffset) override
@@ -590,6 +591,17 @@ protected:
 			pie_UniTransBoxFill(x0, y0, x1, y1, pal_RGBA(255, 255, 255, 40));
 		}
 		iV_Box(x0, y0, x1, y1, edge);
+		if (arrow != 0)
+		{
+			constexpr int ROWS = 5;
+			const int middle = x0 + width() / 2, top = y0 + (height() - ROWS) / 2;
+			for (int row = 0; row < ROWS; ++row)
+			{
+				const int half = arrow < 0 ? row : ROWS - 1 - row;
+				pie_UniTransBoxFill(middle - half, top + row, middle + half + 1, top + row + 1, disabled ? pal_RGBA(74, 77, 120, 255) : WZCOL_TEXT_BRIGHT);
+			}
+			return;
+		}
 		const PIELIGHT ink = disabled ? pal_RGBA(140, 143, 170, 255) : WZCOL_TEXT_BRIGHT;
 		constexpr int PADDING = 7;
 		const int available = std::max(width() - 2 * PADDING, 0);
@@ -1714,6 +1726,7 @@ private:
 	void changeGoals(const std::vector<size_t> &goals);
 	void pickSlot(size_t slot);
 	void clearSlot(size_t slot);
+	void moveGoal(size_t slot, int step);
 	void helpTeammate(size_t goal);
 	void setView(TechTreeView view);
 	void setStations(size_t stations);
@@ -1750,7 +1763,7 @@ private:
 	int goalsBottom = 0, linesTop = 0, footerY = 0, downtimeRight = 0;
 	bool showStationPicker = false;
 
-	std::array<std::shared_ptr<TreeButton>, AutoResearch::MAX_GOALS> goalButtons, goalClearButtons;
+	std::array<std::shared_ptr<TreeButton>, AutoResearch::MAX_GOALS> goalButtons, goalClearButtons, goalUpButtons, goalDownButtons;
 	std::vector<TeammateRow> teammates;
 	std::shared_ptr<W_EDITBOX> searchBox;
 	std::shared_ptr<TreeButton> clearButton, allTab, favouritesTab;
@@ -1800,6 +1813,12 @@ void TechTreeForm::initialize(const std::function<void ()> &onClose)
 		goalButtons[i]->selectedFill = researchGoalFill(i);
 		goalClearButtons[i] = TreeButton::make(self, "X", _("Remove this goal"), action([i](TechTreeForm &form) { form.clearSlot(i); }));
 		goalClearButtons[i]->fill = pal_RGBA(23, 26, 64, 255);
+		goalUpButtons[i] = TreeButton::make(self, "", _("Make this goal more important"), action([i](TechTreeForm &form) { form.moveGoal(i, -1); }));
+		goalUpButtons[i]->arrow = -1;
+		goalUpButtons[i]->fill = pal_RGBA(23, 26, 64, 255);
+		goalDownButtons[i] = TreeButton::make(self, "", _("Make this goal less important"), action([i](TechTreeForm &form) { form.moveGoal(i, 1); }));
+		goalDownButtons[i]->arrow = 1;
+		goalDownButtons[i]->fill = pal_RGBA(23, 26, 64, 255);
 		stationButtons[i] = TreeButton::make(self, WzString::number(static_cast<int>(i) + 1), _("See how long it takes, and what each station does"), action([i](TechTreeForm &form) { form.setStations(i + 1); }));
 	}
 
@@ -1922,7 +1941,12 @@ void TechTreeForm::geometryChanged()
 		const bool set = i < AutoResearch::goals().size();
 		goalButtons[i]->show(i < slots);
 		goalClearButtons[i]->show(set);
-		goalButtons[i]->setGeometry(PADDING, y, LIST_WIDTH - (set ? 24 : 0), goalHeight);
+		const bool movable = set && AutoResearch::goals().size() > 1;
+		goalUpButtons[i]->show(movable);
+		goalDownButtons[i]->show(movable);
+		goalButtons[i]->setGeometry(PADDING, y, LIST_WIDTH - (movable ? 24 + 21 : set ? 24 : 0), goalHeight);
+		goalUpButtons[i]->setGeometry(PADDING + LIST_WIDTH - 25 - 21, y, 22, goalHeight / 2 + 1);
+		goalDownButtons[i]->setGeometry(PADDING + LIST_WIDTH - 25 - 21, y + goalHeight / 2, 22, goalHeight - goalHeight / 2);
 		goalClearButtons[i]->setGeometry(PADDING + LIST_WIDTH - 25, y, 25, goalHeight);
 		if (i < slots)
 		{
@@ -2331,6 +2355,19 @@ void TechTreeForm::clearSlot(size_t cleared)
 	}
 }
 
+void TechTreeForm::moveGoal(size_t moved, int step)
+{
+	std::vector<size_t> goals = AutoResearch::goals();
+	const size_t target = step < 0 ? moved - 1 : moved + 1;  // Before the first one this is a very high number.
+	if (moved < goals.size() && target < goals.size())
+	{
+		remember();
+		std::swap(goals[moved], goals[target]);
+		slot = 0;
+		changeGoals(goals);
+	}
+}
+
 void TechTreeForm::helpTeammate(size_t goal)
 {
 	std::vector<size_t> goals = AutoResearch::goals();
@@ -2559,6 +2596,10 @@ void TechTreeForm::updateTexts()
 		button.selected = i == slot && !showWhole && !viewed.has_value();
 		button.edge = button.selected ? researchGoalColour(i) : pal_RGBA(74, 77, 120, 255);
 		goalClearButtons[i]->edge = button.edge;
+		goalUpButtons[i]->edge = button.edge;
+		goalUpButtons[i]->setEnabled(i > 0);
+		goalDownButtons[i]->edge = button.edge;
+		goalDownButtons[i]->setEnabled(i + 1 < goals.size());
 		button.pText = set ? researchTopicName(goals[i]) : WzString::fromUtf8(button.selected || i == 0 ? _("Click any tech") : _("Add a goal"));
 		button.detail = set && ownPlan.goalMs[i].has_value() ? formatResearchTime(*ownPlan.goalMs[i]) : WzString();
 	}

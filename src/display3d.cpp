@@ -432,6 +432,10 @@ public:
 
 					droidsToDraw.push_back(psDroid);
 				}
+				else if (getDroidLevel(psDroid) > 0)
+				{
+					rankedDroids.push_back(psDroid);
+				}
 			}
 		}
 	}
@@ -494,6 +498,10 @@ public:
 		// 1. box + power bars rects
 		batchedMultiRectRenderer.drawRects(0);
 		// 2. droid rank images
+		for (DROID *psDroid : rankedDroids)  // Not selected, but their rank always shows
+		{
+			drawDroidRank(psDroid);
+		}
 		for (DROID *psDroid : droidsToDraw)
 		{
 			/* Write the droid rank out */
@@ -562,6 +570,7 @@ public:
 	void clear()
 	{
 		droidsToDraw.clear();
+		rankedDroids.clear();
 		structsToDraw.clear();
 		renderStructureTargetingGfx = false;
 		batchedMultiRectRenderer.clear();
@@ -574,6 +583,7 @@ public:
 	}
 private:
 	std::vector<DROID *> droidsToDraw;
+	std::vector<DROID *> rankedDroids;
 	std::vector<STRUCTURE *> structsToDraw;
 	bool renderStructureTargetingGfx = false;
 	BatchedMultiRectRenderer batchedMultiRectRenderer;
@@ -2065,8 +2075,9 @@ static void displayStaticObjects(const glm::mat4 &viewMatrix, const glm::mat4 &p
 //	pie_SetDepthOffset(0.0f);
 }
 
-static bool tileHasIncompatibleStructure(MAPTILE const *tile, STRUCTURE_STATS const *stats, int moduleIndex)
+static bool tileHasIncompatibleStructure(Vector2i pos, uint16_t direction, unsigned player, STRUCTURE_STATS const *stats, int moduleIndex)
 {
+	MAPTILE const *tile = worldTile(pos);
 	STRUCTURE *psStruct = castStructure(tile->psObject);
 	if (psStruct == nullptr)
 	{
@@ -2084,6 +2095,10 @@ static bool tileHasIncompatibleStructure(MAPTILE const *tile, STRUCTURE_STATS co
 	{
 		return false;
 	}
+	if (defenceToSwap(stats, pos, direction, player) != nullptr)
+	{
+		return false;
+	}
 	return true;
 }
 
@@ -2094,7 +2109,7 @@ static void drawLineBuild(uint8_t player, STRUCTURE_STATS const *psStats, Vector
 	for (int i = 0; i < lb.count; ++i)
 	{
 		Vector2i cur = lb[i];
-		if (tileHasIncompatibleStructure(worldTile(cur), psStats, 0))
+		if (tileHasIncompatibleStructure(cur, direction, player, psStats, 0))
 		{
 			continue;  // construction has started
 		}
@@ -2140,7 +2155,7 @@ static void renderBuildOrder(uint8_t droidPlayer, DroidOrder const &order, STRUC
 	{
 		drawLineBuild(droidPlayer, stats, pos, order.pos2, order.direction, state);
 	}
-	if ((order.type == DORDER_BUILD || order.type == DORDER_BUILDMODULE) && !tileHasIncompatibleStructure(mapTile(map_coord(pos)), stats, order.index))
+	if ((order.type == DORDER_BUILD || order.type == DORDER_BUILDMODULE) && !tileHasIncompatibleStructure(pos, order.direction, droidPlayer, stats, order.index))
 	{
 		StructureBounds b = getStructureBounds(stats, pos, order.direction);
 		int z = 0;

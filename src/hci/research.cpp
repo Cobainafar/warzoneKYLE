@@ -715,10 +715,6 @@ public:
 			}
 			const bool enable = !AutoResearch::isAuto(facility);
 			AutoResearch::setAuto(facility, enable);
-			if (enable && AutoResearch::goals().empty() && !techTreeScreenIsOpen())
-			{
-				widgScheduleTask([]() { toggleTechTreeScreen(); });  // It needs a goal to work toward
-			}
 		});
 	}
 
@@ -731,7 +727,7 @@ public:
 		}
 		if (!AutoResearch::isAuto(facility))
 		{
-			return _("Auto is off. Click to let this station work toward your research goals.");
+			return _("Auto is off. Click to let this station work toward your research goals, or pick the cheapest research if you have none.");
 		}
 		return std::string(_("Auto is on. Click to turn it off.")) + "\n" + AutoResearch::status(facility).text.toUtf8();
 	}

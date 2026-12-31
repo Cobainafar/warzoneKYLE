@@ -1517,6 +1517,12 @@ void actionUpdateDroid(DROID *psDroid)
 					droidCannotBuild = false; // Just to avoid an empty branch
 				}
 				else
+				if (defenceToSwap(desiredStructure, psDroid->actionPos, order->direction, psDroid->player) != nullptr)
+				{
+					// One of our own defences, that gets replaced by another of its kind
+					droidCannotBuild = false;
+				}
+				else
 				if ((structureAtBuildPosition->pStructureType != desiredStructure) && // ... it's not the exact same type as the droid was ordered to build
 					(structureAtBuildPosition->pStructureType->type == REF_WALLCORNER && desiredStructure->type != REF_WALL)) // and not a wall corner when the droid wants to build a wall
 				{
@@ -1563,6 +1569,19 @@ void actionUpdateDroid(DROID *psDroid)
 		if (actionReachedBuildPos(psDroid, psDroid->actionPos.x, psDroid->actionPos.y, order->direction, order->psStats))
 		{
 			// We're there, go ahead and build or help to build the structure
+			if (const STRUCTURE *replaced = order->psObj == nullptr ? defenceToSwap(order->psStats, psDroid->actionPos, order->direction, psDroid->player) : nullptr)
+			{
+				if (!canAffordSwap(order->psStats, replaced))
+				{
+					// Leave the old defence standing until its replacement can be paid.
+					if (!DROID_STOPPED(psDroid))
+					{
+						moveStopDroid(psDroid);
+					}
+					syncDebug("Reached build target: swap waits for power");
+					break;
+				}
+			}
 			bool buildPosEmpty = actionRemoveDroidsFromBuildPos(psDroid->player, psDroid->actionPos, order->direction, order->psStats);
 			if (!buildPosEmpty)
 			{
@@ -1600,10 +1619,11 @@ void actionUpdateDroid(DROID *psDroid)
 						setDroidTarget(psDroid, psStruct);
 						helpBuild = true;
 					}
-					else if ((psStruct->pStructureType->type == REF_WALL ||
-					          psStruct->pStructureType->type == REF_WALLCORNER) &&
-					         (order->psStats->type == REF_DEFENSE ||
-					          order->psStats->type == REF_GATE))
+					else if (((psStruct->pStructureType->type == REF_WALL ||
+					           psStruct->pStructureType->type == REF_WALLCORNER) &&
+					          (order->psStats->type == REF_DEFENSE ||
+					           order->psStats->type == REF_GATE)) ||
+					         defenceToSwap(order->psStats, pos, dir, psDroid->player) != nullptr)
 					{
 						// building a gun tower or gate over a wall - OK
 						if (droidStartBuild(psDroid))
@@ -1657,8 +1677,9 @@ void actionUpdateDroid(DROID *psDroid)
 							setDroidTarget(psDroid, psStruct);
 							helpBuild = true;
 						}
-						else if ((psStruct->pStructureType->type == REF_WALL || psStruct->pStructureType->type == REF_WALLCORNER) &&
-						         (order->psStats->type == REF_DEFENSE || order->psStats->type == REF_GATE))
+						else if (((psStruct->pStructureType->type == REF_WALL || psStruct->pStructureType->type == REF_WALLCORNER) &&
+						          (order->psStats->type == REF_DEFENSE || order->psStats->type == REF_GATE)) ||
+						         defenceToSwap(order->psStats, psDroid->actionPos, dir, psDroid->player) != nullptr)
 						{
 							// building a gun tower over a wall - OK
 							if (droidStartBuild(psDroid))

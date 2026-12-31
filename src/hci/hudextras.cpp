@@ -24,6 +24,7 @@
 
 #include "lib/framework/frame.h"
 #include "lib/framework/i18n.h"
+#include "lib/framework/input.h"
 #include "lib/framework/wzapp.h"
 #include "lib/ivis_opengl/pieblitfunc.h"
 #include "lib/ivis_opengl/piepalette.h"
@@ -65,26 +66,29 @@ WzString shortened(WzString name, int available)
 	return name + "...";
 }
 
-/// Next to the power bar: click to choose what gets power first
-class PowerPriorityButton: public W_BUTTON
+/// Next to the power bar: what gets power first. All choices are visible, and a marker slides to the one that is active.
+class PowerPrioritySelector: public W_BUTTON
 {
+	static constexpr int OPTION_WIDTH = 68;
+	static constexpr int OPTION_HEIGHT = 18;
+	static constexpr int GAP = 12;         ///< To the power bar and the minimap
+	static constexpr unsigned SLIDE_MS = 160;
+
 public:
-	PowerPriorityButton(const std::shared_ptr<WIDGET> &_powerBar): powerBar(_powerBar)
-	{
-		style |= WBUT_SECONDARY;
-	}
+	PowerPrioritySelector(const std::shared_ptr<WIDGET> &_powerBar): powerBar(_powerBar) {}
 
 	std::string getTip() override
 	{
-		std::string tip;
-		switch (shown())
+		const auto option = optionAt(mouseX() - screenPosX(), mouseY() - screenPosY());
+		const char *tip = "";
+		switch (option.value_or(shown()))
 		{
 		case PowerPriority::Balanced: tip = _("Power goes to whatever asked first."); break;
 		case PowerPriority::Research: tip = _("Research gets power first. Production and building wait while it saves up."); break;
 		case PowerPriority::Production: tip = _("Production gets power first. Research and building wait while it saves up."); break;
 		case PowerPriority::Building: tip = _("Building gets power first. Research and production wait while it saves up."); break;
 		}
-		return tip + "\n" + _("Click to change what comes first.");
+		return tip;
 	}
 
 	bool hitTest(int x, int y) const override
@@ -96,15 +100,10 @@ public:
 	{
 		const bool wasDown = (getState() & WBUT_DOWN) != 0;
 		W_BUTTON::released(context, key);
-		if (!wasDown || !isPlaying())
+		const auto option = optionAt(context->mx - x(), context->my - y());
+		if (wasDown && isPlaying() && option.has_value() && *option != shown() && sendPowerPriority(selectedPlayer, *option))
 		{
-			return;
-		}
-		const unsigned step = key == WKEY_SECONDARY ? POWER_PRIORITY_COUNT - 1 : 1;
-		const auto next = static_cast<PowerPriority>((static_cast<unsigned>(shown()) + step) % POWER_PRIORITY_COUNT);
-		if (sendPowerPriority(selectedPlayer, next))
-		{
-			wanted = next;
+			wanted = *option;
 		}
 	}
 
@@ -112,11 +111,30 @@ protected:
 	void run(W_CONTEXT *context) override
 	{
 		W_BUTTON::run(context);
-		text.tick();
+		for (auto &text : texts)
+		{
+			text.tick();
+		}
 		if (isPlaying() && wanted == getPowerPriority(selectedPlayer))
 		{
 			wanted.reset();
 		}
+		// Beside the power bar, or in a column if the minimap is too close
+		const int left = POW_X + POW_BARWIDTH + GAP;
+		const int right = radarVisible() ? radarLeft() : pie_GetVideoBufferWidth();
+		upright = left + OPTION_WIDTH * static_cast<int>(POWER_PRIORITY_COUNT) + GAP > right;
+		const int columns = upright ? 1 : POWER_PRIORITY_COUNT, rows = upright ? POWER_PRIORITY_COUNT : 1;
+		const int bottom = POW_Y + 14;
+		setGeometry(left, bottom - rows * OPTION_HEIGHT, columns * OPTION_WIDTH, rows * OPTION_HEIGHT);
+
+		const float target = static_cast<float>(shown());
+		const float step = static_cast<float>(realTime - lastRun) / SLIDE_MS;
+		marker = marker < target ? std::min(marker + step * std::max(target - markerFrom, 1.f), target) : std::max(marker - step * std::max(markerFrom - target, 1.f), target);
+		if (marker == target)
+		{
+			markerFrom = target;
+		}
+		lastRun = realTime;
 	}
 
 	void display(int xOffset, int yOffset) override
@@ -128,28 +146,43 @@ protected:
 		static const std::array<PIELIGHT, POWER_PRIORITY_COUNT> COLOURS = {{
 			pal_RGBA(195, 200, 236, 255), pal_RGBA(125, 255, 138, 255), pal_RGBA(120, 190, 255, 255), pal_RGBA(255, 176, 72, 255)
 		}};
-		const PowerPriority priority = shown();
-		const PIELIGHT colour = COLOURS[static_cast<size_t>(priority)];
+		const std::array<const char *, POWER_PRIORITY_COUNT> labels = {{_("Balanced"), _("Research"), _("Production"), _("Building")}};
 		const int x0 = x() + xOffset, y0 = y() + yOffset;
-		pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(28, 24, 80, 255));
-		if ((getState() & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0)
+		const size_t active = static_cast<size_t>(shown());
+		pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(20, 17, 62, 230));
+		const auto hovered = (getState() & WBUT_HIGHLIGHT) != 0 ? optionAt(mouseX() - x0, mouseY() - y0) : std::nullopt;
+		if (hovered.has_value() && *hovered != shown())
 		{
-			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 50));
+			const int hoverX = x0 + offsetX(static_cast<float>(*hovered)), hoverY = y0 + offsetY(static_cast<float>(*hovered));
+			pie_UniTransBoxFill(hoverX, hoverY, hoverX + OPTION_WIDTH, hoverY + OPTION_HEIGHT, pal_RGBA(255, 255, 255, 40));
 		}
-		iV_Box(x0, y0, x0 + width(), y0 + height(), colour);
-		const char *label = "";
-		switch (priority)
+		iV_Box(x0, y0, x0 + width(), y0 + height(), pal_RGBA(109, 114, 180, 255));
+		const int markerX = x0 + offsetX(marker), markerY = y0 + offsetY(marker);
+		pie_UniTransBoxFill(markerX + 1, markerY + 1, markerX + OPTION_WIDTH - 1, markerY + OPTION_HEIGHT - 1, COLOURS[active]);
+		for (size_t i = 0; i < labels.size(); ++i)
 		{
-		case PowerPriority::Balanced: label = _("Balanced"); break;
-		case PowerPriority::Research: label = _("Research first"); break;
-		case PowerPriority::Production: label = _("Production first"); break;
-		case PowerPriority::Building: label = _("Building first"); break;
+			WzCachedText &text = texts[i];
+			text.setText(WzString::fromUtf8(labels[i]), font_small);
+			const int textX = x0 + offsetX(static_cast<float>(i)) + (OPTION_WIDTH - text->width()) / 2;
+			const int textY = y0 + offsetY(static_cast<float>(i)) + (OPTION_HEIGHT - text->lineSize()) / 2 - text->aboveBase();
+			const bool marked = std::abs(marker - static_cast<float>(i)) < 0.5f;
+			text->render(textX, textY, marked ? pal_RGBA(12, 12, 36, 255) : pal_RGBA(195, 200, 236, 255));
 		}
-		text.setText(WzString::fromUtf8(label), font_small);
-		text->render(x0 + (width() - text->width()) / 2, y0 + (height() - text->lineSize()) / 2 - text->aboveBase(), colour);
 	}
 
 private:
+	int offsetX(float option) const { return upright ? 0 : static_cast<int>(option * OPTION_WIDTH); }
+	int offsetY(float option) const { return upright ? static_cast<int>(option * OPTION_HEIGHT) : 0; }
+
+	std::optional<PowerPriority> optionAt(int localX, int localY) const
+	{
+		if (localX < 0 || localY < 0 || localX >= width() || localY >= height())
+		{
+			return std::nullopt;
+		}
+		return static_cast<PowerPriority>(upright ? localY / OPTION_HEIGHT : localX / OPTION_WIDTH);
+	}
+
 	bool isShown() const
 	{
 		const auto bar = powerBar.lock();
@@ -163,7 +196,10 @@ private:
 
 	std::weak_ptr<WIDGET> powerBar;
 	std::optional<PowerPriority> wanted;  ///< Until the change has reached the game
-	WzCachedText text;
+	std::array<WzCachedText, POWER_PRIORITY_COUNT> texts;
+	bool upright = false;
+	float marker = 0, markerFrom = 0;     ///< Where the marker is, and where it started
+	unsigned lastRun = 0;
 };
 
 /// Above the minimap: how far the research goals are
@@ -305,11 +341,6 @@ private:
 
 void addHudExtras(const std::shared_ptr<WIDGET> &parent, const std::shared_ptr<WIDGET> &powerBar)
 {
-	auto priority = std::make_shared<PowerPriorityButton>(powerBar);
-	priority->setCalcLayout(LAMBDA_CALCLAYOUT_SIMPLE({
-		psWidget->setGeometry(POW_X + POW_BARWIDTH + 12, POW_Y - 3, 92, 16);
-	}));
-	parent->attach(priority);
-
+	parent->attach(std::make_shared<PowerPrioritySelector>(powerBar));
 	parent->attach(std::make_shared<ResearchGoalsPanel>());
 }

@@ -86,7 +86,7 @@ bool isAuto(const STRUCTURE *facility);
 void setAuto(const STRUCTURE *facility, bool enable);
 void pickByHand(const STRUCTURE *facility, size_t topic);  ///< A facility on auto finishes this topic first, then goes back to the goals.
 void cancelledByHand(const STRUCTURE *facility);  ///< Goes back to the goals if it was picked by hand, or else turns auto off.
-bool findsOwnResearch(const STRUCTURE *facility);  ///< On auto, and there are goals. The player doesn't need to give it anything to do.
+bool findsOwnResearch(const STRUCTURE *facility);  ///< On auto. The player doesn't need to give it anything to do.
 size_t autoCount();  ///< Working facilities on auto
 
 struct StationStatus

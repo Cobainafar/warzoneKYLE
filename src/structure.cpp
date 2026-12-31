@@ -1266,6 +1266,83 @@ bool isBuildableOnWalls(STRUCTURE_TYPE type)
 	return type == REF_DEFENSE || type == REF_GATE;
 }
 
+namespace
+{
+enum class DefenceKind
+{
+	None,
+	Hardpoint,
+	Bunker,
+	AntiAir,
+	Sensor,
+	Tower,
+	Emplacement,
+	Fortress
+};
+
+/// Defences of the same kind can be swapped for each other.
+DefenceKind defenceKind(const STRUCTURE_STATS *stats)
+{
+	if (stats->type == REF_FORTRESS)
+	{
+		return DefenceKind::Fortress;
+	}
+	if (stats->type != REF_DEFENSE)
+	{
+		return DefenceKind::None;
+	}
+	if (stats->combinesWithWall || stats->id.startsWith("WallTower"))
+	{
+		return DefenceKind::Hardpoint;
+	}
+	if (stats->strength == STRENGTH_BUNKER)
+	{
+		return DefenceKind::Bunker;
+	}
+	const WEAPON_STATS *weapon = stats->numWeaps > 0 ? stats->psWeapStat[0] : nullptr;
+	if (weapon == nullptr)
+	{
+		return stats->pSensor != nullptr || stats->pECM != nullptr ? DefenceKind::Sensor : DefenceKind::None;
+	}
+	if (weapon->surfaceToAir == SHOOT_IN_AIR)
+	{
+		return DefenceKind::AntiAir;
+	}
+	return stats->id.startsWith("GuardTower") || stats->id.startsWith("Tower-") ? DefenceKind::Tower : DefenceKind::Emplacement;
+}
+} // anonymous namespace
+
+STRUCTURE *defenceToSwap(const STRUCTURE_STATS *stats, Vector2i pos, uint16_t direction, unsigned player)
+{
+	// Computer players look for free places with the same check, so they must not be offered their own defences.
+	if (stats == nullptr || !tileOnMap(map_coord(pos)) || !isHumanPlayer(player))
+	{
+		return nullptr;
+	}
+	const DefenceKind kind = defenceKind(stats);
+	STRUCTURE *old = castStructure(worldTile(pos)->psObject);
+	if (kind == DefenceKind::None || old == nullptr || old->died != 0 || old->player != player || old->status != SS_BUILT
+	    || old->pStructureType == stats || defenceKind(old->pStructureType) != kind)
+	{
+		return nullptr;
+	}
+	const StructureBounds oldBounds = getStructureBounds(old), newBounds = getStructureBounds(stats, pos, direction);
+	return oldBounds.map == newBounds.map && oldBounds.size == newBounds.size ? old : nullptr;
+}
+
+bool canAffordSwap(const STRUCTURE_STATS *stats, const STRUCTURE *replaced)
+{
+	int64_t power = getPowerForNewRequest(replaced->player, PowerPriority::Building) + structureTotalReturn(replaced);
+	for (const STRUCTURE *site : apsStructLists[replaced->player])
+	{
+		if (site->status == SS_BEING_BUILT && site->currentBuildPts <= 0 && checkPowerRequest(site) == -1)
+		{
+			power -= site->pStructureType->powerToBuild;  // Just placed, and about to be paid
+		}
+	}
+	return power >= static_cast<int64_t>(stats->powerToBuild);
+}
+
 static void structFindWalls(unsigned player, Vector2i map, bool aWallPresent[5][5], STRUCTURE *apsStructs[5][5])
 {
 	for (int y = -2; y <= 2; ++y)
@@ -1596,6 +1673,13 @@ STRUCTURE *buildStructureDir(STRUCTURE_STATS *pStructureType, UDWORD x, UDWORD y
 				removeFeature(psFeature);
 				turnOffMultiMsg(false);
 			}
+		}
+
+		if (STRUCTURE *replaced = FromSave ? nullptr : defenceToSwap(pStructureType, Vector2i(x, y), direction, player))
+		{
+			// Same as demolishing it first
+			addPower(player, structureTotalReturn(replaced));
+			removeStruct(replaced, true);
 		}
 
 		for (int tileY = map.y; tileY < map.y + size.y; ++tileY)
@@ -4434,6 +4518,11 @@ bool validLocation(BASE_STATS *psStats, Vector2i pos, uint16_t direction, unsign
 					{
 						return false; // needed to be connected to another building
 					}
+				}
+
+				if (defenceToSwap(psBuilding, pos, direction, player) != nullptr)
+				{
+					break;
 				}
 
 				/*need to check each tile the structure will sit on*/

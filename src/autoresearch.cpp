@@ -410,7 +410,7 @@ void removeFinishedGoals()
 		state.sendNeeded = true;
 		if (state.actingGoals.empty() && autoCount() > 0)
 		{
-			tell(WzString::fromUtf8(_("All research goals are reached. Stations on auto are waiting for a new goal.")));
+			tell(WzString::fromUtf8(_("All research goals are reached. Stations on auto now pick the cheapest research.")));
 		}
 	}
 }
@@ -480,6 +480,95 @@ bool hasPick(const STRUCTURE *facility)
 	return true;
 }
 
+/// Without goals, each station that has nothing to do starts the cheapest topic.
+void updateWithoutGoals(const std::vector<STRUCTURE *> &stations, const std::vector<STRUCTURE *> &picked, const ResearchSnapshot &snapshot)
+{
+	std::vector<size_t> ready;
+	for (size_t i = 0; i < snapshot.topics.size(); ++i)
+	{
+		if (snapshot.states[i] == TechState::Ready && !snapshot.topics[i].elsewhereMs.has_value())
+		{
+			ready.push_back(i);
+		}
+	}
+	std::stable_sort(ready.begin(), ready.end(), [&snapshot](size_t a, size_t b) {
+		const auto &first = snapshot.topics[a], &second = snapshot.topics[b];
+		return first.power != second.power ? first.power < second.power : first.remainingPoints < second.remainingPoints;
+	});
+
+	// Teammates would pick the same topics at the same moment. The one with the lower number goes first.
+	bool letOthersStart = false;
+	for (uint32_t player = 0; bMultiPlayer && alliancesSharedResearch(game.alliance) && player < selectedPlayer; ++player)
+	{
+		letOthersStart = letOthersStart || (isHumanPlayer(player) && aiCheckAlliances(selectedPlayer, player));
+	}
+
+	// One at a time saves up, so that the cheapest one isn't held up by the others.
+	int64_t power = getPowerForNewRequest(selectedPlayer, PowerPriority::Research);
+	bool saving = std::any_of(picked.begin(), picked.end(), [](const STRUCTURE *facility) { return checkPowerRequest(facility) != -1; });
+	for (const STRUCTURE *facility : stations)
+	{
+		if (const RESEARCH *topic = currentTopic(facility))
+		{
+			if (checkPowerRequest(facility) != -1)
+			{
+				saving = true;
+			}
+			else
+			{
+				power -= snapshot.topics[topic->index].power;  // About to be paid
+			}
+		}
+	}
+
+	std::map<size_t, uint32_t> contested;
+	auto next = ready.begin();
+	for (STRUCTURE *facility : stations)
+	{
+		StationStatus &status = state.statuses[facility->id];
+		if (const RESEARCH *topic = currentTopic(facility))
+		{
+			if (snapshot.topics[topic->index].elsewhereMs.has_value())
+			{
+				cancelResearch(facility, ModeQueue);  // A teammate is on it
+				continue;
+			}
+			status.text = WzString::format(_("%s. You have no research goals, so it picks the cheapest."), researchTopicName(topic->index).toUtf8().c_str());
+			status.needsPower = checkPowerRequest(facility) != -1;
+			continue;
+		}
+		status.waiting = true;
+		if (next == ready.end())
+		{
+			status.text = WzString::fromUtf8(_("Nothing can be researched right now."));
+			continue;
+		}
+		const size_t topic = *next;
+		const int64_t cost = snapshot.topics[topic].power;
+		if (saving && cost > 0)
+		{
+			status.needsPower = true;
+			status.text = WzString::fromUtf8(_("Waiting for power. Another station is saving up first."));
+			continue;
+		}
+		++next;
+		if (letOthersStart)
+		{
+			const auto since = state.contested.find(topic);
+			const uint32_t begin = since != state.contested.end() && since->second <= gameTime ? since->second : gameTime;
+			if (gameTime - begin < CONTESTED_WAIT_MS)
+			{
+				contested[topic] = begin;
+				continue;
+			}
+		}
+		start(facility, topic);
+		saving = cost > power;
+		power -= cost;
+	}
+	state.contested = contested;
+}
+
 void updateStations()
 {
 	std::vector<STRUCTURE *> stations, picked;
@@ -515,12 +604,7 @@ void updateStations()
 	}
 	if (state.actingGoals.empty())
 	{
-		for (STRUCTURE *facility : stations)
-		{
-			StationStatus &status = state.statuses[facility->id];
-			status.waiting = currentTopic(facility) == nullptr;
-			status.text = WzString::fromUtf8(_("Waiting for a research goal. Choose one in the tech tree."));
-		}
+		updateWithoutGoals(stations, picked, snapshot);
 		return;
 	}
 
@@ -864,7 +948,7 @@ void cancelledByHand(const STRUCTURE *facility)
 
 bool findsOwnResearch(const STRUCTURE *facility)
 {
-	return isAuto(facility) && !state.goals.empty();
+	return isAuto(facility);
 }
 
 size_t autoCount()

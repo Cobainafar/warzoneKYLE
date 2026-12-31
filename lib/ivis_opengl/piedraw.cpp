@@ -302,6 +302,12 @@ void pie_Draw3DButton(const iIMDShape *shape, PIELIGHT teamcolour, const glm::ma
 	glm::vec4 ambient(lightingDefault[LIGHT_AMBIENT][0], lightingDefault[LIGHT_AMBIENT][1], lightingDefault[LIGHT_AMBIENT][2], lightingDefault[LIGHT_AMBIENT][3]);
 	glm::vec4 diffuse(lightingDefault[LIGHT_DIFFUSE][0], lightingDefault[LIGHT_DIFFUSE][1], lightingDefault[LIGHT_DIFFUSE][2], lightingDefault[LIGHT_DIFFUSE][3]);
 	glm::vec4 specular(lightingDefault[LIGHT_SPECULAR][0], lightingDefault[LIGHT_SPECULAR][1], lightingDefault[LIGHT_SPECULAR][2], lightingDefault[LIGHT_SPECULAR][3]);
+	// The small pictures on buttons are hard to make out with the light of the battlefield.
+	// Mostly lift the dark parts, so that the bright ones keep their detail.
+	constexpr float lift = 0.05f, gain = 1.f;
+	sceneColor += glm::vec4(lift, lift, lift, 0.f);
+	ambient = glm::vec4(glm::vec3(ambient) * gain, ambient.a);
+	diffuse = glm::vec4(glm::vec3(diffuse) * gain, diffuse.a);
 	gfx_api::Draw3DShapeOpaque::get().bind();
 
 	gfx_api::Draw3DShapeGlobalUniforms globalUniforms {
