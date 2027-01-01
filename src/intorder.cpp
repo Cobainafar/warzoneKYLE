@@ -1233,3 +1233,194 @@ void intAddFactoryOrder(STRUCTURE *psStructure)
 		intAddOrder((BASE_OBJECT *)psStructure);
 	}
 }
+
+/// The selected units that can be given this order. Transporters never can.
+static std::vector<DROID *> selectedDroidsFor(SECONDARY_ORDER order)
+{
+	std::vector<DROID *> droids;
+	for (DROID *psDroid : apsDroidLists[selectedPlayer])
+	{
+		if (psDroid->selected && !psDroid->died && !psDroid->isTransporter() && secondarySupported(psDroid, order))
+		{
+			droids.push_back(psDroid);
+		}
+	}
+	return droids;
+}
+
+static void orderBoxSet(SECONDARY_ORDER order, uint32_t state)
+{
+	for (DROID *psDroid : selectedDroidsFor(order))
+	{
+		secondarySetState(psDroid, order, static_cast<SECONDARY_STATE>(state));
+	}
+	intRefreshOrder();
+}
+
+/// Adds or removes one factory, and leaves the other factories of each commander alone.
+static void orderBoxSetFactory(SECONDARY_ORDER order, uint32_t factory, uint32_t allFactories, bool assign)
+{
+	for (DROID *psDroid : selectedDroidsFor(order))
+	{
+		const uint32_t others = secondaryGetState(psDroid, order, ModeQueue) & allFactories & ~factory;
+		secondarySetState(psDroid, order, static_cast<SECONDARY_STATE>(others | (assign ? factory : 0)));
+	}
+	intRefreshOrder();
+}
+
+OrderBoxRows intOrderBoxRows()
+{
+	if (selectedPlayer >= MAX_PLAYERS)
+	{
+		return {};
+	}
+
+	// Recycling takes two clicks, and the first one only counts for the units that were selected then.
+	static bool recycleArmed = false;
+	static std::vector<uint32_t> armedFor;
+	std::vector<uint32_t> selected;
+	for (const DROID *psDroid : apsDroidLists[selectedPlayer])
+	{
+		if (psDroid->selected && !psDroid->died && !psDroid->isTransporter())
+		{
+			selected.push_back(psDroid->id);
+		}
+	}
+	if (selected != armedFor)
+	{
+		recycleArmed = false;
+		armedFor = selected;
+	}
+	if (selected.empty())
+	{
+		return {};
+	}
+
+	const auto makeGroup = [](SECONDARY_ORDER order) {
+		OrderBoxGroup group;
+		const auto droids = selectedDroidsFor(order);
+		if (droids.empty())
+		{
+			return group;
+		}
+		const ORDERBUTTONS &orders = *std::find_if(std::begin(OrderButtons), std::end(OrderButtons), [order](const ORDERBUTTONS &o) { return o.Order == order; });
+		const auto allHave = [&droids, order](uint32_t mask, uint32_t state) {
+			return std::all_of(droids.begin(), droids.end(), [=](const DROID *psDroid) {
+				return (secondaryGetState(psDroid, order, ModeQueue) & mask) == state;
+			});
+		};
+		const auto add = [&group, &orders](unsigned i, bool lit, std::function<void ()> onClick) {
+			group.push_back({orders.ButImageID[i], static_cast<uint16_t>(orders.ButImageID[i] + 1), getDORDDescription(orders.ButTips[i]), lit, std::move(onClick)});
+		};
+		switch (orders.ButType)
+		{
+		case ORD_BTYPE_RADIO:
+		case ORD_BTYPE_BOOLEAN:
+			for (unsigned i = 0; i < orders.NumButs; ++i)
+			{
+				const uint32_t state = orders.States[i] & orders.StateMask;
+				const bool lit = allHave(orders.StateMask, state);
+				const bool turnOff = lit && orders.ButType == ORD_BTYPE_BOOLEAN;
+				add(i, lit, [order, state, turnOff]() { orderBoxSet(order, turnOff ? 0 : state); });
+			}
+			break;
+		case ORD_BTYPE_BOOLEAN_DEPEND:
+		{
+			const uint32_t state = orders.States[1] & orders.StateMask;
+			const bool lit = allHave(orders.StateMask, state);
+			add(0, lit || recycleArmed, [order, lit]() {
+				recycleArmed = !lit && !recycleArmed;
+				if (lit)
+				{
+					orderBoxSet(order, 0);
+				}
+			});
+			if (lit || recycleArmed)
+			{
+				add(1, lit, [order, state, lit]() {
+					recycleArmed = false;
+					orderBoxSet(order, lit ? 0 : state);
+				});
+			}
+			else
+			{
+				group.push_back({orders.ButGreyID[1], orders.ButGreyID[1], getDORDDescription(orders.ButTips[1]), false, nullptr});
+			}
+			break;
+		}
+		case ORD_BTYPE_BOOLEAN_COMBINE:
+		{
+			FLAG_TYPE factories = FACTORY_FLAG;
+			uint16_t picture = IMAGE_RES_DROIDTECH;
+			uint32_t allFactories = DSS_ASSPROD_FACT_MASK;
+			if (orders.Class == ORDBUTCLASS_CYBORGFACTORY)
+			{
+				factories = CYBORG_FLAG;
+				picture = IMAGE_RES_CYBORGTECH;
+				allFactories = DSS_ASSPROD_CYB_MASK;
+			}
+			else if (orders.Class == ORDBUTCLASS_VTOLFACTORY)
+			{
+				factories = VTOL_FLAG;
+				picture = IMAGE_ORD_VTOL_FACTORY;
+				allFactories = DSS_ASSPROD_VTOL_MASK;
+			}
+			group.push_back({picture, picture, getDORDDescription(orders.ButTips[0]), false, nullptr});
+			for (unsigned i = 0; i < orders.NumButs; ++i)
+			{
+				if (checkFactoryExists(selectedPlayer, factories, i))
+				{
+					const uint32_t state = orders.States[i];
+					const bool lit = allHave(state, state);
+					add(i, lit, [order, state, allFactories, lit]() { orderBoxSetFactory(order, state, allFactories, !lit); });
+				}
+			}
+			break;
+		}
+		}
+		return group;
+	};
+
+	const OrderBoxGroup fire = makeGroup(DSO_ATTACK_LEVEL), range = makeGroup(DSO_ATTACK_RANGE), support = makeGroup(DSO_FIRE_DESIGNATOR);
+	OrderBoxGroup others;
+	for (const SECONDARY_ORDER order : {DSO_ACCEPT_RETREP, DSO_PATROL, DSO_CIRCLE, DSO_RECYCLE})
+	{
+		const OrderBoxGroup group = makeGroup(order);
+		others.insert(others.end(), group.begin(), group.end());
+	}
+	OrderBoxRows rows;
+	if (fire.empty())
+	{
+		rows.push_back({makeGroup(DSO_REPAIR_LEVEL), makeGroup(DSO_HALTTYPE)});
+	}
+	else
+	{
+		rows.push_back({fire, makeGroup(DSO_REPAIR_LEVEL)});
+		rows.push_back({range.empty() ? support : range, makeGroup(DSO_HALTTYPE)});
+	}
+	rows.push_back({makeGroup(DSO_RETURN_TO_LOC), others});
+	if (!range.empty() && !support.empty())
+	{
+		rows.push_back({support});
+	}
+	OrderBoxRow factories;
+	for (const SECONDARY_ORDER order : {DSO_ASSIGN_PRODUCTION, DSO_ASSIGN_CYBORG_PRODUCTION, DSO_ASSIGN_VTOL_PRODUCTION})
+	{
+		const OrderBoxGroup group = makeGroup(order);
+		if (group.empty())
+		{
+			continue;
+		}
+		if (factories.size() == 2)
+		{
+			rows.push_back(factories);
+			factories.clear();
+		}
+		factories.push_back(group);
+	}
+	if (!factories.empty())
+	{
+		rows.push_back(factories);
+	}
+	return rows;
+}

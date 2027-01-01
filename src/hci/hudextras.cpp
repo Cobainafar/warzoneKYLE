@@ -38,6 +38,7 @@
 #include "../display3d.h"
 #include "../hci.h"
 #include "../intfac.h"
+#include "../intorder.h"
 #include "../multiplay.h"
 #include "../power.h"
 #include "../radar.h"
@@ -438,6 +439,12 @@ private:
 	unsigned lastRefresh = 0;
 };
 
+/// For the order box, if units are selected
+OrderBoxRows unitOrderRows()
+{
+	return isPlaying() ? intOrderBoxRows() : OrderBoxRows();
+}
+
 /// For the order box, if defences are selected
 OrderBoxRows defenceOrderRows()
 {
@@ -497,6 +504,7 @@ void addHudExtras(const std::shared_ptr<WIDGET> &parent, const std::shared_ptr<W
 	static bool added = false;
 	if (!added)
 	{
+		addOrderBoxProvider(unitOrderRows);
 		addOrderBoxProvider(defenceOrderRows);
 		added = true;
 	}

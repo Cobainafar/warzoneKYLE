@@ -35,8 +35,9 @@ struct OrderBoxButton
 	uint16_t imageUp, imageDown;    ///< Of IntImages, the second one is for when it is lit
 	const char *tip;
 	bool lit;
-	std::function<void ()> onClick;
+	std::function<void ()> onClick; ///< Empty for a picture, or for a button that can't be used now
 };
+/// An empty group leaves its place in the row blank.
 using OrderBoxGroup = std::vector<OrderBoxButton>;
 using OrderBoxRow = std::vector<OrderBoxGroup>;
 using OrderBoxRows = std::vector<OrderBoxRow>;

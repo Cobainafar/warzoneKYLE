@@ -38,7 +38,6 @@
 namespace
 {
 
-constexpr int BUTTON_WIDTH = 36, BUTTON_HEIGHT = 24;
 constexpr int BUTTON_GAP = 2, ROW_GAP = 4, GROUP_GAP = 12, PADDING = 8;
 constexpr int GAP = 6;  ///< To the reticule and the middle console
 
@@ -48,19 +47,37 @@ std::vector<std::function<OrderBoxRows ()>> &providers()
 	return list;
 }
 
-int groupWidth(const OrderBoxGroup &group)
+int buttonWidth(const OrderBoxButton &button)
 {
-	return static_cast<int>(group.size()) * (BUTTON_WIDTH + BUTTON_GAP) - BUTTON_GAP;
+	return iV_GetImageWidth(IntImages, button.imageUp);
 }
 
-int rowWidth(const OrderBoxRow &row)
+int buttonHeight(const OrderBoxButton &button)
 {
-	int total = -GROUP_GAP;
-	for (const auto &group : row)
+	return iV_GetImageHeight(IntImages, button.imageUp);
+}
+
+int groupWidth(const OrderBoxGroup &group)
+{
+	int total = 0;
+	for (const auto &button : group)
 	{
-		total += groupWidth(group) + GROUP_GAP;
+		total += buttonWidth(button) + (total > 0 ? BUTTON_GAP : 0);
 	}
 	return total;
+}
+
+int rowHeight(const OrderBoxRow &row)
+{
+	int highest = 0;
+	for (const auto &group : row)
+	{
+		for (const auto &button : group)
+		{
+			highest = std::max(highest, buttonHeight(button));
+		}
+	}
+	return highest;
 }
 
 class OrderBox: public W_BUTTON
@@ -84,6 +101,7 @@ public:
 		W_BUTTON::clicked(context, key);
 		const OrderBoxButton *button = buttonAt(context->mx - x(), context->my - y());
 		pressedTip = button != nullptr ? button->tip : nullptr;
+		pressedImage = button != nullptr ? button->imageUp : 0;
 	}
 
 	void released(W_CONTEXT *context, WIDGET_KEY key) override
@@ -91,7 +109,8 @@ public:
 		const bool wasDown = (getState() & WBUT_DOWN) != 0;
 		W_BUTTON::released(context, key);
 		const OrderBoxButton *button = buttonAt(context->mx - x(), context->my - y());
-		if (wasDown && key == WKEY_PRIMARY && isShown() && button != nullptr && button->tip == pressedTip)
+		if (wasDown && key == WKEY_PRIMARY && isShown() && button != nullptr
+		    && button->tip == pressedTip && button->imageUp == pressedImage && button->onClick)
 		{
 			const auto onClick = button->onClick;  // The button may be gone once it has done something.
 			onClick();
@@ -121,13 +140,23 @@ protected:
 		{
 			return;
 		}
-		int boxWidth = 0;
+		// The groups of all rows line up in columns.
+		columns.clear();
+		int boxHeight = PADDING * 2 - ROW_GAP;
 		for (const auto &row : rows)
 		{
-			boxWidth = std::max(boxWidth, rowWidth(row));
+			columns.resize(std::max(columns.size(), row.size()), 0);
+			for (size_t i = 0; i < row.size(); ++i)
+			{
+				columns[i] = std::max(columns[i], groupWidth(row[i]));
+			}
+			boxHeight += rowHeight(row) + ROW_GAP;
 		}
-		boxWidth += PADDING * 2;
-		const int boxHeight = static_cast<int>(rows.size()) * (BUTTON_HEIGHT + ROW_GAP) - ROW_GAP + PADDING * 2;
+		int boxWidth = PADDING * 2 - GROUP_GAP;
+		for (const int columnWidth : columns)
+		{
+			boxWidth += columnWidth + GROUP_GAP;
+		}
 		const int left = RET_X + RET_FORMWIDTH + GAP;
 		const bool fits = left + boxWidth + GAP <= static_cast<int>(OBJ_BACKX);
 		const int bottom = fits ? RET_Y + RET_FORMHEIGHT : OBJ_BACKY - GAP;  // On small screens it goes above the middle console.
@@ -145,9 +174,10 @@ protected:
 		iV_Box(x0, y0, x0 + width(), y0 + height(), pal_RGBA(124, 132, 214, 255));
 		const OrderBoxButton *hovered = (getState() & WBUT_HIGHLIGHT) != 0 ? buttonAt(mouseX() - x0, mouseY() - y0) : nullptr;
 		forEachButton([&](const OrderBoxButton &button, int left, int top) {
-			if (&button == hovered)
+			if (&button == hovered && button.onClick)
 			{
-				iV_DrawImage(IntImages, IMAGE_DES_HILIGHT, x0 + left - 1, y0 + top - 1);
+				const bool small = buttonWidth(button) < iV_GetImageWidth(IntImages, IMAGE_ORD_FATWILLUP);
+				iV_DrawImage(IntImages, small ? IMAGE_ORD_FACHILITE : IMAGE_DES_HILIGHT, x0 + left - 1, y0 + top - 1);
 			}
 			iV_DrawImage(IntImages, button.lit ? button.imageDown : button.imageUp, x0 + left, y0 + top);
 			return false;
@@ -162,20 +192,22 @@ private:
 		int top = PADDING;
 		for (const auto &row : rows)
 		{
-			int left = PADDING;
-			for (const auto &group : row)
+			const int height = rowHeight(row);
+			int groupLeft = PADDING;
+			for (size_t i = 0; i < row.size(); ++i)
 			{
-				for (const auto &button : group)
+				int left = groupLeft;
+				for (const auto &button : row[i])
 				{
-					if (function(button, left, top))
+					if (function(button, left, top + (height - buttonHeight(button)) / 2))
 					{
 						return;
 					}
-					left += BUTTON_WIDTH + BUTTON_GAP;
+					left += buttonWidth(button) + BUTTON_GAP;
 				}
-				left += GROUP_GAP - BUTTON_GAP;
+				groupLeft += columns[i] + GROUP_GAP;
 			}
-			top += BUTTON_HEIGHT + ROW_GAP;
+			top += height + ROW_GAP;
 		}
 	}
 
@@ -183,7 +215,7 @@ private:
 	{
 		const OrderBoxButton *found = nullptr;
 		forEachButton([&](const OrderBoxButton &button, int left, int top) {
-			if (localX >= left && localY >= top && localX < left + BUTTON_WIDTH && localY < top + BUTTON_HEIGHT)
+			if (localX >= left && localY >= top && localX < left + buttonWidth(button) && localY < top + buttonHeight(button))
 			{
 				found = &button;
 			}
@@ -194,7 +226,9 @@ private:
 
 	std::weak_ptr<WIDGET> powerBar;
 	OrderBoxRows rows;
-	const char *pressedTip = nullptr;  ///< Tells which button the mouse went down on
+	std::vector<int> columns;  ///< Width of each column of groups
+	const char *pressedTip = nullptr;  ///< With pressedImage, tells which button the mouse went down on
+	uint16_t pressedImage = 0;
 };
 
 std::weak_ptr<OrderBox> currentBox;
