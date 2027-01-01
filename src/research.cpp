@@ -1175,7 +1175,7 @@ static void makeComponentAvailable(UBYTE &state)
 
 /// Say "<topic>, research completed". The recordings are named after the topic's English name.
 /// Topics without a recording, or several finishing at once, get the short line without the name.
-static void announceResearchCompleted(const RESEARCH &research, INGAME_AUDIO shortLine)
+static void announceResearchCompleted(const RESEARCH &research)
 {
 	std::string path = "audio/research/";
 	const size_t prefixLength = path.size();
@@ -1202,7 +1202,7 @@ static void announceResearchCompleted(const RESEARCH &research, INGAME_AUDIO sho
 
 	if (!audio_QueueVoiceLine(path.c_str(), 2))
 	{
-		audio_QueueTrackMinDelay(shortLine, 3 * GAME_TICKS_PER_SEC);
+		audio_QueueTrackMinDelay(ID_SOUND_RESEARCH_COMPLETED, 3 * GAME_TICKS_PER_SEC);
 	}
 }
 
@@ -1283,7 +1283,7 @@ void researchResult(UDWORD researchIndex, UBYTE player, bool bDisplay, STRUCTURE
 		//only play sound if major topic
 		if (player == selectedPlayer)
 		{
-			announceResearchCompleted(*pResearch, ID_SOUND_MAJOR_RESEARCH);
+			announceResearchCompleted(*pResearch);
 		}
 
 		//check there is viewdata for the research topic - just don't add message if not!
@@ -1299,7 +1299,7 @@ void researchResult(UDWORD researchIndex, UBYTE player, bool bDisplay, STRUCTURE
 	}
 	else if (player == selectedPlayer && bDisplay)
 	{
-		announceResearchCompleted(*pResearch, ID_SOUND_RESEARCH_COMPLETED);
+		announceResearchCompleted(*pResearch);
 	}
 
 	if (player == selectedPlayer && bDisplay)
