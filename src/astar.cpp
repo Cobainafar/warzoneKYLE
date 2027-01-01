@@ -131,6 +131,7 @@ struct PathBlockingMap
 	PathBlockingType type;
 	std::vector<bool> map;
 	std::vector<bool> dangerMap;	// using threatBits
+	std::vector<bool> laneMap;	///< Tiles of map that are only free along their edges, see fpathLaneTile. Empty if there are none.
 };
 
 struct PathNonblockingArea
@@ -172,6 +173,11 @@ struct PathfindContext
 	bool isDangerous(int x, int y) const
 	{
 		return !blockingMap->dangerMap.empty() && blockingMap->dangerMap[x + y * mapWidth];
+	}
+	/// Is there a structure on the tile, which units can only drive past along the edges of the tile?
+	bool isLane(int x, int y) const
+	{
+		return !blockingMap->laneMap.empty() && blockingMap->laneMap[x + y * mapWidth] && !dstIgnore.isNonblocking(x, y);
 	}
 	bool matches(const std::shared_ptr<const PathBlockingMap> &blockingMap_, PathCoord tileS_, PathNonblockingArea dstIgnore_) const
 	{
@@ -274,7 +280,7 @@ static inline void fpathNewNode(PathfindContext &context, PathCoord dest, PathCo
 
 	// Create the node.
 	PathNode node;
-	unsigned costFactor = context.isDangerous(pos.x, pos.y) ? 5 : 1;
+	unsigned costFactor = context.isDangerous(pos.x, pos.y) ? 5 : context.isLane(pos.x, pos.y) ? 2 : 1;  // Prefer open ground to lanes.
 	node.p = pos;
 	node.dist = prevDist + fpathEstimate(prevPos, pos) * costFactor;
 	node.est = node.dist + fpathGoodEstimate(pos, dest);
@@ -368,10 +374,12 @@ static PathCoord fpathAStarExplore(PathfindContext &context, PathCoord tileF)
 		context.map[node.p.x + node.p.y * mapWidth].visited = true;
 
 		// note the nearest node to the target so far
-		if (node.est - node.dist < nearestDist)
+		// but don't stop in a lane, unless there is nothing else
+		const unsigned nodeDist = node.est - node.dist + (context.isLane(node.p.x, node.p.y) ? 1u << 24 : 0);
+		if (nodeDist < nearestDist)
 		{
 			nearestCoord = node.p;
-			nearestDist = node.est - node.dist;
+			nearestDist = nodeDist;
 		}
 
 		if (node.p == tileF)
@@ -576,6 +584,175 @@ std::shared_ptr<FPathExecuteContext> makeFPathExecuteContext()
 	return std::make_shared<FPathExecuteContextImpl>();
 }
 
+/// Finds the way along the edges of lane tiles for one stretch of a path, from one tile corner to the next.
+/// laneTiles are the tiles of the stretch, before and after are the points of the path next to it, which may be missing.
+static std::vector<Vector2i> fpathLaneCorners(PathfindContext const &context, std::vector<Vector2i> const &laneTiles, Vector2i const *before, Vector2i const *after, Vector2i start)
+{
+	struct Corner
+	{
+		Vector2i p;             // In tiles.
+		unsigned dist;
+		int      prev;
+		bool     visited;
+	};
+	const unsigned unreached = 0xFFFFFFFF;
+	std::vector<Corner> corners;
+	const auto corner = [&corners](Vector2i p) {
+		const auto i = std::find_if(corners.begin(), corners.end(), [p](Corner const &c) { return c.p == p; });
+		if (i == corners.end())
+		{
+			corners.push_back({p, 0xFFFFFFFF, -1, false});
+			return corners.size() - 1;
+		}
+		return static_cast<size_t>(i - corners.begin());
+	};
+	const auto solid = [&context](Vector2i tile) {
+		return tile.x < 0 || tile.y < 0 || tile.x >= mapWidth || tile.y >= mapHeight || context.blockingMap->map[tile.x + tile.y * mapWidth];
+	};
+	const auto touches = [](Vector2i p, Vector2i tile) {
+		return p.x >= tile.x && p.x <= tile.x + 1 && p.y >= tile.y && p.y <= tile.y + 1;
+	};
+	// Where to drive to for a corner: just beside it if a tile there is solid.
+	const auto position = [&solid](Vector2i p) {
+		Vector2i away(0, 0);
+		for (int y = -1; y <= 0; ++y)
+			for (int x = -1; x <= 0; ++x)
+			{
+				if (solid(p + Vector2i(x, y)))
+				{
+					away += Vector2i(x < 0 ? 1 : -1, y < 0 ? 1 : -1);
+				}
+			}
+		return world_coord(p) + Vector2i(std::max(-1, std::min(away.x, 1)), std::max(-1, std::min(away.y, 1))) * (TILE_UNITS / 12);
+	};
+
+	struct Edge
+	{
+		size_t a, b;
+	};
+	std::vector<Edge> edges;
+	for (Vector2i tile : laneTiles)
+	{
+		const size_t c[4] = {corner(tile), corner(tile + Vector2i(1, 0)), corner(tile + Vector2i(1, 1)), corner(tile + Vector2i(0, 1))};
+		static const Vector2i beside[4] = {Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)};
+		for (int i = 0; i < 4; ++i)
+		{
+			if (!solid(tile + beside[i]))
+			{
+				edges.push_back({c[i], c[(i + 1) % 4]});
+			}
+		}
+	}
+
+	// Corners to start from.
+	size_t nearest = 0;
+	unsigned nearestDist = unreached;
+	for (size_t i = 0; i < corners.size(); ++i)
+	{
+		const unsigned dist = iHypot(position(corners[i].p) - (before != nullptr ? *before : start));
+		if (before != nullptr)
+		{
+			if (touches(corners[i].p, map_coord(*before)) && touches(corners[i].p, laneTiles.front()))
+			{
+				corners[i].dist = dist;
+			}
+		}
+		else if (touches(corners[i].p, laneTiles.front()) && dist < nearestDist)
+		{
+			nearest = i;
+			nearestDist = dist;
+		}
+	}
+	if (before == nullptr)
+	{
+		corners[nearest].dist = nearestDist;
+	}
+
+	// Find the shortest way. There are only a few corners, so nothing clever is needed.
+	int end = -1;
+	unsigned endDist = unreached;
+	while (true)
+	{
+		int best = -1;
+		for (size_t i = 0; i < corners.size(); ++i)
+		{
+			if (!corners[i].visited && corners[i].dist != unreached && (best < 0 || corners[i].dist < corners[best].dist))
+			{
+				best = i;
+			}
+		}
+		if (best < 0)
+		{
+			break;
+		}
+		corners[best].visited = true;
+		if (touches(corners[best].p, laneTiles.back()) && (after == nullptr || touches(corners[best].p, map_coord(*after))))
+		{
+			const unsigned dist = corners[best].dist + (after != nullptr ? iHypot(*after - position(corners[best].p)) : 0);
+			if (dist < endDist)
+			{
+				end = best;
+				endDist = dist;
+			}
+		}
+		for (Edge const &edge : edges)
+		{
+			if (edge.a != (size_t)best && edge.b != (size_t)best)
+			{
+				continue;
+			}
+			Corner &other = corners[edge.a == (size_t)best ? edge.b : edge.a];
+			if (corners[best].dist + TILE_UNITS < other.dist)
+			{
+				other.dist = corners[best].dist + TILE_UNITS;
+				other.prev = best;
+			}
+		}
+	}
+
+	std::vector<Vector2i> points;
+	for (int i = end; i >= 0; i = corners[i].prev)
+	{
+		points.push_back(position(corners[i].p));
+	}
+	std::reverse(points.begin(), points.end());
+	return points;
+}
+
+/// The path leads through the middle of lane tiles, where the structures are. Make it follow the edges of those tiles instead.
+static void fpathFollowLanes(PathfindContext const &context, Vector2i start, std::vector<Vector2i> &path)
+{
+	const auto isLane = [&context](Vector2i p) {
+		return context.isLane(map_coord(p.x), map_coord(p.y));
+	};
+	if (context.blockingMap->laneMap.empty() || std::none_of(path.begin(), path.end(), isLane))
+	{
+		return;
+	}
+	std::vector<Vector2i> result;
+	for (size_t i = 0; i < path.size();)
+	{
+		if (!isLane(path[i]))
+		{
+			result.push_back(path[i++]);
+			continue;
+		}
+		std::vector<Vector2i> laneTiles;
+		size_t end = i;
+		for (; end < path.size() && isLane(path[end]); ++end)
+		{
+			laneTiles.push_back(map_coord(path[end]));
+		}
+		const std::vector<Vector2i> points = fpathLaneCorners(context, laneTiles, i > 0 ? &path[i - 1] : nullptr, end < path.size() ? &path[end] : nullptr, start);
+		result.insert(result.end(), points.begin(), points.end());
+		i = end;
+	}
+	if (!result.empty())
+	{
+		path = std::move(result);
+	}
+}
+
 ASR_RETVAL fpathAStarRoute(const std::shared_ptr<FPathExecuteContext>& ctx, MOVE_CONTROL *psMove, PATHJOB *psJob)
 {
 	ASR_RETVAL      retval = ASR_OK;
@@ -727,7 +904,9 @@ ASR_RETVAL fpathAStarRoute(const std::shared_ptr<FPathExecuteContext>& ctx, MOVE
 		fpathContexts.moveToFront(contextIterator);
 	}
 
-	psMove->destination = psMove->asPath[path.size() - 1];
+	fpathFollowLanes(context, Vector2i(psJob->origX, psJob->origY), psMove->asPath);
+
+	psMove->destination = psMove->asPath.back();
 
 	return retval;
 }
@@ -766,7 +945,14 @@ void fpathSetBlockingMap(PATHJOB *psJob)
 		for (int y = 0; y < mapHeight; ++y)
 			for (int x = 0; x < mapWidth; ++x)
 			{
-				map[x + y * mapWidth] = fpathBaseBlockingTile(x, y, type.propulsion, type.owner, type.moveType);
+				bool blocked = fpathBaseBlockingTile(x, y, type.propulsion, type.owner, type.moveType);
+				if (fpathLaneTile(x, y, type.propulsion))
+				{
+					blocked = false;
+					blockMap->laneMap.resize(map.size());
+					blockMap->laneMap[x + y * mapWidth] = true;
+				}
+				map[x + y * mapWidth] = blocked;
 				checksumMap ^= map[x + y * mapWidth] * (factor = 3 * factor + 1);
 			}
 		if (!isHumanPlayer(type.owner) && type.moveType == FMT_MOVE)
