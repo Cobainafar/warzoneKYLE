@@ -61,6 +61,7 @@
 #include "hci.h"
 #include "stats.h"
 #include "power.h"
+#include "projectile.h"
 #include "order.h"
 #include "frontend.h"
 #include "intimage.h"
@@ -1800,22 +1801,32 @@ void drawRadarBlips(int radarX, int radarY, float pixSizeH, float pixSizeV, cons
 			}
 		}
 	}
-	if (audio_GetPreviousQueueTrackRadarBlipPos(&x, &y))
-	{
-		unsigned        animationLength = ARRAY_SIZE(imagesEnemy) - 1;
-		int             strobe = (realTime / delay) % animationLength;
-		x = static_cast<int>((x / TILE_UNITS - scrollMinX) * pixSizeH);
-		y = static_cast<int>((y / TILE_UNITS - scrollMinY) * pixSizeV);
-		imageID = imagesEnemy[strobe];
+	const auto drawEnemyBlip = [&](int worldX, int worldY) {
+		const unsigned animationLength = ARRAY_SIZE(imagesEnemy) - 1;
+		const int strobe = (realTime / delay) % animationLength;
+		const int blipX = static_cast<int>((worldX / TILE_UNITS - scrollMinX) * pixSizeH);
+		const int blipY = static_cast<int>((worldY / TILE_UNITS - scrollMinY) * pixSizeV);
 
 		// NOTE:  On certain missions (limbo & expand), there is still valid data that is stored outside the
 		// normal radar/mini-map view.  We must now calculate the radar/mini-map's bounding box, and clip
 		// everything outside the box.
-		if ((x + radarX) < width * pixSizeV / 2 && (x + radarX) > -width * pixSizeV / 2
-		    && (y + radarY) < height * pixSizeH / 2 && (y + radarY) > -height * pixSizeH / 2)
+		if ((blipX + radarX) < width * pixSizeV / 2 && (blipX + radarX) > -width * pixSizeV / 2
+		    && (blipY + radarY) < height * pixSizeH / 2 && (blipY + radarY) > -height * pixSizeH / 2)
 		{
 			// Draw the 'blip'
-			iV_DrawImage(IntImages, imageID, x + radarX, y + radarY, modelViewProjection);
+			iV_DrawImage(IntImages, imagesEnemy[strobe], blipX + radarX, blipY + radarY, modelViewProjection);
+		}
+	};
+	if (audio_GetPreviousQueueTrackRadarBlipPos(&x, &y))
+	{
+		drawEnemyBlip(x, y);
+	}
+	// Show where a laser satellite is about to strike.
+	for (const PROJECTILE *psProj = proj_GetFirst(); psProj != nullptr; psProj = proj_GetNext())
+	{
+		if (proj_IsWaitingLasSat(psProj))
+		{
+			drawEnemyBlip(psProj->dst.x, psProj->dst.y);
 		}
 	}
 }

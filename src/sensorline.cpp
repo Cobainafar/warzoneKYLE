@@ -207,7 +207,8 @@ std::vector<float> findCoverage()
 		// The edge of the map is no edge of what is seen.
 		x = clip(x, scrollMinX + 1, scrollMaxX - 2);
 		y = clip(y, scrollMinY + 1, scrollMaxY - 2);
-		return hasSensorOnTile(mapTile(x, y), selectedPlayer) ? 1 : 0;
+		// Not hasSensorOnTile, which is also true for what allies see, and everywhere with a satellite uplink.
+		return (mapTile(x, y)->sensorBits & (1 << selectedPlayer)) != 0 ? 1 : 0;
 	};
 	std::vector<float> coverage(static_cast<size_t>(mapWidth) * mapHeight, -4.5f);
 	for (int y = scrollMinY; y < scrollMaxY; ++y)
