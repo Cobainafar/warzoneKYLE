@@ -439,7 +439,7 @@ bool audio_QueueVoiceLine(const char *fileName, unsigned maxWaiting)
 	const auto waiting = std::count_if(g_psSampleQueue.begin(), g_psSampleQueue.end(), [](const AUDIO_SAMPLE *psSample) {
 		return std::any_of(g_voiceLines.begin(), g_voiceLines.end(), [psSample](const VoiceLine &line) { return line.iTrack == psSample->iTrack; });
 	});
-	if (waiting >= static_cast<decltype(waiting)>(maxWaiting) || !PHYSFS_exists(fileName))
+	if (waiting >= static_cast<std::ptrdiff_t>(maxWaiting) || !PHYSFS_exists(fileName))
 	{
 		return false;
 	}
