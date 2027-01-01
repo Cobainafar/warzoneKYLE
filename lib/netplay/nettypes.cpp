@@ -326,6 +326,7 @@ bool NETisExpectedSecuredMessageType(uint8_t type)
 	switch (type)
 	{
 		case NET_TEAM_STRATEGY:
+		case NET_RESEARCH_GOALS:
 			return true;
 		case NET_QUICK_CHAT_MSG:
 			return true;

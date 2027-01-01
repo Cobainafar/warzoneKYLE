@@ -6,7 +6,7 @@ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
 	OPTION(WZ_INCLUDE_VIDEOS "Download & include videos in the application package" OFF)
 endif()
 OPTION(WZ_INCLUDE_TERRAIN_HIGH "Include high terrain texture pack" ON)
-OPTION(WZ_DOWNLOAD_PREBUILT_PACKAGES "Download prebuilt texture packages (if OFF, will generate from scratch - this can take a while to encode textures)" ON)
+OPTION(WZ_DOWNLOAD_PREBUILT_PACKAGES "Download prebuilt texture packages (not used: this version generates its own High terrain package)" OFF)
 
 if(CMAKE_SYSTEM_NAME MATCHES "Emscripten")
 	# "Fake" COMPRESS_ZIP that just stages the needed files in folders
@@ -170,6 +170,9 @@ endif()
 
 include(WZBasisEncode)
 
+# Textures of this version's own models (replaced below by the compressed ones)
+set(_new_models_base_path "${CMAKE_CURRENT_SOURCE_DIR}/base_new_models")
+
 # default texpages path
 set(_texpages_PATHS
 	PATHS
@@ -329,6 +332,19 @@ if(WZ_ENABLE_BASIS_UNIVERSAL AND NOT WZ_CI_DISABLE_BASIS_COMPRESS_TEXTURES)
 		WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/base"
 	)
 
+	# Textures of this version's own models: compressed here, so that the game doesn't have to do it every time it loads
+	set(_new_models_dir "${CMAKE_CURRENT_SOURCE_DIR}/base_new_models/texpages")
+	set(_output_dir "${CMAKE_CURRENT_BINARY_DIR}/base_new_models/texpages")
+	file(GLOB NEW_MODELS_NORMAL LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_new_models_dir}/*_normal.png")
+	# one value per pixel, stored as greyscale
+	file(GLOB NEW_MODELS_SINGLE LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_new_models_dir}/*_specular.png" "${_new_models_dir}/*_tcmask.png")
+	file(GLOB NEW_MODELS_COLOUR LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_new_models_dir}/*.png")
+	list(REMOVE_ITEM NEW_MODELS_COLOUR ${NEW_MODELS_NORMAL} ${NEW_MODELS_SINGLE})
+	WZ_BASIS_ENCODE_TEXTURES(OUTPUT_DIR "${_output_dir}" TYPE "TEXTURE" UASTC_LEVEL 2 ENCODING_TARGET texture_encoding TARGET_FOLDER data ALL FILES ${NEW_MODELS_COLOUR})
+	WZ_BASIS_ENCODE_TEXTURES(OUTPUT_DIR "${_output_dir}" TYPE "NORMALMAP" UASTC_LEVEL 1 ENCODING_TARGET texture_encoding TARGET_FOLDER data ALL FILES ${NEW_MODELS_NORMAL})
+	WZ_BASIS_ENCODE_TEXTURES(OUTPUT_DIR "${_output_dir}" TYPE "SPECULARMAP" UASTC_LEVEL 1 ENCODING_TARGET texture_encoding TARGET_FOLDER data ALL FILES ${NEW_MODELS_SINGLE})
+	set(_new_models_base_path "${CMAKE_CURRENT_BINARY_DIR}/base_new_models")
+
 	unset(TEXPAGES_BACKDROPS)
 	unset(TEXPAGES_BACKDROPS_ALL)
 	unset(PROCESSED_TEXTURE_FILES)
@@ -369,21 +385,13 @@ set_property(TARGET data_terrain_overrides_classic PROPERTY FOLDER "data")
 
 if (WZ_INCLUDE_TERRAIN_HIGH)
 
-	set(_terrain_overrides_high_base_path "${CMAKE_CURRENT_SOURCE_DIR}/terrain_overrides/high")
+	# This version has its own complete set of High ground pictures, used in place of the official ones (terrain_overrides/high)
+	set(_terrain_overrides_high_base_path "${CMAKE_CURRENT_SOURCE_DIR}/terrain_high_new")
 
 	if (WZ_ENABLE_BASIS_UNIVERSAL AND NOT WZ_CI_DISABLE_BASIS_COMPRESS_TEXTURES)
 
-		set(_build_package "OFF")
-		if (WZ_DOWNLOAD_PREBUILT_PACKAGES)
-			# Try to download the prebuilt package
-			WZ_FETCH_PREBUILT_PACKAGE("${WZ_PREBUILT_TERRAIN_HIGH_DL_URL}" "high.wz" "${WZ_PREBUILT_TERRAIN_HIGH_DL_SHA512}" "${CMAKE_CURRENT_BINARY_DIR}/terrain_overrides/high.wz" _dl_terrain_high_result)
-			if (NOT _dl_terrain_high_result)
-				# Download failed - WZ_FETCH_PREBUILT_PACKAGE already handles logging a message
-				set(_build_package "ON")
-			endif()
-		else()
-			set(_build_package "ON")
-		endif()
+		# Always generate the package: the prebuilt download holds the official pictures
+		set(_build_package "ON")
 
 		if (_build_package)
 			# Generate the package
@@ -519,6 +527,10 @@ COMPRESS_ZIP(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/base.wz"
 	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/base"
 	${_glsl_generatedfiles_PATHS}
 	${_texpages_PATHS}
+	# Textures of this version's own models. base/texpages is a submodule from the official project, so they can't be in it.
+	PATHS
+		"texpages"
+	WORKING_DIRECTORY "${_new_models_base_path}"
 	BUILD_ALWAYS_TARGET data_base
 	IGNORE_GIT
 	QUIET

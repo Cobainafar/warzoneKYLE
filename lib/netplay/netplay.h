@@ -118,6 +118,7 @@ enum MESSAGE_TYPES
 	NET_TEAM_STRATEGY,				///< Player is sending an updated strategy notice to team members
 	NET_QUICK_CHAT_MSG,				///< Quick chat message
 	NET_HOST_CONFIG,				///< Host configuration sent both before the game has started (in lobby), and after the game has started
+	NET_RESEARCH_GOALS,				///< Player is telling team members what their research goals are
 	NET_MAX_TYPE,                   ///< Maximum+1 valid NET_ type, *MUST* be last.
 
 	// Game-state-related messages, must be processed by all clients at the same game time.
@@ -145,6 +146,7 @@ enum MESSAGE_TYPES
 	GAME_DEBUG_FINISH_RESEARCH,     ///< Research has been completed.
 	// End of debug messages.
 	GAME_SYNC_OPT_CHANGE,			///< Change synchronized options for a player (ex formation options)
+	GAME_DEFENCE_ORDERS,			///< Which enemies defences should attack
 	GAME_MAX_TYPE,                  ///< Maximum+1 valid GAME_ type, *MUST* be last.
 
 	// The following messages are used for playing back replays.
@@ -154,7 +156,8 @@ enum MESSAGE_TYPES
 
 enum SYNC_OPT_TYPES
 {
-	SYNC_OPT_FORMATION_SPEED_LIMITING = 1
+	SYNC_OPT_FORMATION_SPEED_LIMITING = 1,
+	SYNC_OPT_POWER_PRIORITY = 2
 };
 
 #define SYNC_FLAG 0x10000000	//special flag used for logging. (Not sure what this is. Was added in trunk, NUM_GAME_PACKETS not in newnet.)
@@ -461,6 +464,10 @@ std::vector<uint8_t> NET_getHumanPlayers(void);
 const std::vector<WZFile>& NET_getDownloadingWzFiles();
 void NET_addDownloadingWZFile(WZFile&& newFile);
 void NET_clearDownloadingWZFiles();
+
+// This version is for playing with friends: games are never listed in the official lobby,
+// nothing is requested from it, and players join with the host's IP address.
+constexpr bool NET_DIRECT_JOIN_ONLY = true;
 
 bool NET_getLobbyDisabled();
 const std::string& NET_getLobbyDisabledInfoLinkURL();

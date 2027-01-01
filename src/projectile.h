@@ -52,6 +52,9 @@ bool	proj_Shutdown();	///< Shut down projectile subsystem.
 PROJECTILE *proj_GetFirst();	///< Get first projectile in the list.
 PROJECTILE *proj_GetNext();		///< Get next projectile in the list.
 
+constexpr unsigned LAS_SAT_DELAY = 15;	///< Seconds between the warning and the strike of a laser satellite, in multiPlayer
+bool proj_IsWaitingLasSat(const PROJECTILE *psProj);	///< Is it the strike of a laser satellite that is still to come?
+
 void proj_AddActiveProjectile(PROJECTILE* p); ///< Add allocated projectile `p` to the list of active projectiles
 
 void	proj_FreeAllProjectiles();	///< Free all projectiles in the list.

@@ -47,6 +47,8 @@
 #include "move.h"
 #include "cmddroid.h"
 
+#include <algorithm>
+
 /* attack run distance */
 #define	VTOL_ATTACK_LENGTH		1000
 #define VTOL_ATTACK_TARDIST		400
@@ -566,6 +568,51 @@ bool actionReachedBuildPos(DROID const *psDroid, int x, int y, uint16_t dir, BAS
 }
 
 
+// A truck counts as closed in if it can only reach this many tiles or fewer.
+#define CLOSED_IN_MAX_TILES 16
+// How many tiles of its own side's structures and of small gaps a closed in truck may be moved across.
+#define CLOSED_IN_MAX_DISTANCE 12
+
+static const Vector2i closedInSteps[] = {Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 0)};
+
+static inline bool tileInBounds(Vector2i tile, StructureBounds const &b)
+{
+	return tile.x >= b.map.x && tile.x < b.map.x + b.size.x && tile.y >= b.map.y && tile.y < b.map.y + b.size.y;
+}
+
+static bool actionBlockedTile(DROID *psDroid, Vector2i tile)
+{
+	return fpathDroidBlockingTile(psDroid, tile.x, tile.y, FMT_MOVE) && !fpathLaneTile(tile.x, tile.y, psDroid->getPropulsionStats()->propulsionType);
+}
+
+/// Lists the tiles that the droid could drive to from a tile, nearest first, and stops once there are more than maxTiles of them.
+/// The tiles of newStructure count as blocked. Driving diagonally needs both tiles beside it to be free, so straight steps find everything.
+static void actionReachableTiles(DROID *psDroid, Vector2i start, StructureBounds const &newStructure, size_t maxTiles, std::vector<Vector2i> &tiles)
+{
+	tiles.clear();
+	tiles.push_back(start);
+	for (size_t i = 0; i < tiles.size() && tiles.size() <= maxTiles; ++i)
+	{
+		for (Vector2i step : closedInSteps)
+		{
+			const Vector2i tile = tiles[i] + step;
+			if (!tileInBounds(tile, newStructure) && !actionBlockedTile(psDroid, tile)
+			    && std::find(tiles.begin(), tiles.end(), tile) == tiles.end())
+			{
+				tiles.push_back(tile);
+			}
+		}
+	}
+}
+
+/// Would the droid be closed in on this tile, once newStructure stands?
+static bool actionClosedIn(DROID *psDroid, Vector2i tile, StructureBounds const &newStructure)
+{
+	static std::vector<Vector2i> tiles;  // static to avoid allocations.
+	actionReachableTiles(psDroid, tile, newStructure, CLOSED_IN_MAX_TILES, tiles);
+	return tiles.size() <= CLOSED_IN_MAX_TILES;
+}
+
 // check if a droid is on the foundations of a new building
 static bool actionRemoveDroidsFromBuildPos(unsigned player, Vector2i pos, uint16_t dir, BASE_STATS *psStats)
 {
@@ -604,15 +651,26 @@ static bool actionRemoveDroidsFromBuildPos(unsigned player, Vector2i pos, uint16
 		// TODO If the action code was less convoluted, it would be possible for the droid should drive away instead of just getting moved away.
 		Vector2i bestDest(0, 0);  // Dummy initialisation.
 		unsigned bestDist = UINT32_MAX;
+		int bestRank = 3;  // 0: has a way out, 1: closed in, 2: lane beside another defence
 		for (int y = -1; y <= b.size.y; ++y)
 			for (int x = -1; x <= b.size.x; x += y >= 0 && y < b.size.y ? b.size.x + 1 : 1)
 			{
 				Vector2i dest = world_coord(b.map + Vector2i(x, y)) + Vector2i(TILE_UNITS, TILE_UNITS) / 2;
 				unsigned dist = iHypot(droid->pos.xy() - dest);
-				if (dist < bestDist && !fpathBlockingTile(map_coord(dest.x), map_coord(dest.y), droid->getPropulsionStats()->propulsionType))
+				const Vector2i destTile = map_coord(dest);
+				const auto propulsion = droid->getPropulsionStats()->propulsionType;
+				const bool blocked = fpathBlockingTile(destTile.x, destTile.y, propulsion);
+				if (blocked && !fpathLaneTile(destTile.x, destTile.y, propulsion))
+				{
+					continue;
+				}
+				// Rather push it a bit further than to a place where the new structure would close it in.
+				const int rank = blocked ? 2 : actionClosedIn(droid, destTile, b) ? 1 : 0;
+				if (rank < bestRank || (rank == bestRank && dist < bestDist))
 				{
 					bestDest = dest;
 					bestDist = dist;
+					bestRank = rank;
 				}
 			}
 		if (bestDist != UINT32_MAX)
@@ -624,6 +682,164 @@ static bool actionRemoveDroidsFromBuildPos(unsigned player, Vector2i pos, uint16
 	}
 
 	return buildPosEmpty;
+}
+
+/// Before a truck starts a structure that would close it in, send it to a place beside the site that keeps a way out.
+/// Returns true if the truck has to drive there first.
+static bool actionMoveToOpenBuildPos(DROID *psDroid)
+{
+	// How long to keep trying if something is in the way.
+	const unsigned maxBlockedTime = 3 * GAME_TICKS_PER_SEC;
+
+	if (psDroid->getPropulsionStats()->propulsionType == PROPULSION_TYPE_LIFT)
+	{
+		return false;
+	}
+	const StructureBounds b = getStructureBounds(psDroid->order.psStats, psDroid->actionPos, psDroid->order.direction);
+	const Vector2i droidTile = map_coord(psDroid->pos.xy());
+	if (tileInBounds(droidTile, b) || !actionClosedIn(psDroid, droidTile, b))
+	{
+		return false;
+	}
+
+	// The site itself is still free, unless it replaces something, so the truck may drive across it.
+	static std::vector<Vector2i> tiles;  // static to avoid allocations.
+	actionReachableTiles(psDroid, droidTile, StructureBounds(), 100, tiles);
+	for (Vector2i tile : tiles)
+	{
+		const Vector2i delta = tile - b.map;
+		if (delta.x < -1 || delta.x > b.size.x || delta.y < -1 || delta.y > b.size.y || tileInBounds(tile, b) || actionClosedIn(psDroid, tile, b))
+		{
+			continue;
+		}
+		const bool onTheWay = map_coord(psDroid->sMove.destination) == tile;
+		if (onTheWay && (DROID_STOPPED(psDroid) || (psDroid->sMove.bumpTime != 0 && gameTime - psDroid->sMove.bumpTime > maxBlockedTime)))
+		{
+			return false;  // Can't get there, so build from here. actionFreeClosedInDroid helps it out afterwards.
+		}
+		if (!onTheWay)
+		{
+			objTrace(psDroid->id, "Would be closed in here, going to (%d, %d)", tile.x, tile.y);
+			const Vector2i dest = world_coord(tile) + Vector2i(TILE_UNITS, TILE_UNITS) / 2;
+			moveDroidToNoFormation(psDroid, dest.x, dest.y);
+		}
+		syncDebug("Build pos: droid%d goes to open tile (%d, %d)", psDroid->id, tile.x, tile.y);
+		return true;
+	}
+	return false;  // No such place, so build from here.
+}
+
+static bool actionTileHasOtherDroid(DROID const *psDroid, Vector2i tile)
+{
+	static GridList gridList;  // static to avoid allocations.
+	gridList = gridStartIterate(world_coord(tile.x) + TILE_UNITS / 2, world_coord(tile.y) + TILE_UNITS / 2, TILE_UNITS);
+	return std::any_of(gridList.begin(), gridList.end(), [&](BASE_OBJECT *psObj) {
+		DROID const *other = castDroid(psObj);
+		return other != nullptr && other != psDroid && !other->died && !other->isFlying() && map_coord(other->pos.xy()) == tile;
+	});
+}
+
+/// If the structures of its own side have closed a truck in, move it to the nearest place with a way out.
+/// It only ever crosses structures of its own side, so this can't be used to get past an enemy's walls, cliffs or water.
+static void actionFreeClosedInDroid(DROID *psDroid)
+{
+	if (!psDroid->isConstructionDroid() || psDroid->getPropulsionStats()->propulsionType == PROPULSION_TYPE_LIFT)
+	{
+		return;
+	}
+	switch (psDroid->action)
+	{
+	case DACTION_NONE:
+	case DACTION_SULK:
+	case DACTION_MOVE:
+	case DACTION_MOVETOBUILD:
+	case DACTION_MOVETODEMOLISH:
+	case DACTION_MOVETOREPAIR:
+	case DACTION_MOVETORESTORE:
+		break;
+	default:
+		return;  // Still working here.
+	}
+	if (psDroid->action == DACTION_MOVETOBUILD && psDroid->order.psStats != nullptr
+	    && actionReachedBuildPos(psDroid, psDroid->actionPos.x, psDroid->actionPos.y, psDroid->order.direction, psDroid->order.psStats))
+	{
+		return;  // About to start working here.
+	}
+
+	const auto ownStructure = [psDroid](Vector2i tile) {
+		STRUCTURE const *psStruct = tileOnMap(tile) ? getTileStructure(tile.x, tile.y) : nullptr;
+		return psStruct != nullptr && aiCheckAlliances(psStruct->player, psDroid->player);
+	};
+	const auto blocked = [psDroid](Vector2i tile) {
+		return actionBlockedTile(psDroid, tile);
+	};
+	const Vector2i droidTile = map_coord(psDroid->pos.xy());
+	if (blocked(droidTile) ? !ownStructure(droidTile) : !actionClosedIn(psDroid, droidTile, StructureBounds()))
+	{
+		return;
+	}
+
+	struct Step
+	{
+		Vector2i tile;
+		int distance;
+	};
+	static std::vector<Step> steps;  // static to avoid allocations.
+	steps.clear();
+	steps.push_back({droidTile, 0});
+	bool found = false;
+	Vector2i best(0, 0);
+	for (size_t i = 0; i < steps.size(); ++i)
+	{
+		const Step step = steps[i];
+		if (!fpathDroidBlockingTile(psDroid, step.tile.x, step.tile.y, FMT_MOVE) && !actionClosedIn(psDroid, step.tile, StructureBounds()))
+		{
+			const bool empty = !actionTileHasOtherDroid(psDroid, step.tile);
+			if (!found || empty)
+			{
+				best = step.tile;
+			}
+			found = true;
+			if (empty)
+			{
+				break;
+			}
+		}
+		if (step.distance >= CLOSED_IN_MAX_DISTANCE)
+		{
+			continue;
+		}
+		for (Vector2i offset : closedInSteps)
+		{
+			const Vector2i tile = step.tile + offset;
+			if ((!blocked(tile) || ownStructure(tile))
+			    && std::none_of(steps.begin(), steps.end(), [tile](Step const &other) { return other.tile == tile; }))
+			{
+				steps.push_back({tile, step.distance + 1});
+			}
+		}
+	}
+	if (!found)
+	{
+		return;
+	}
+
+	objTrace(psDroid->id, "Closed in at (%d, %d), moved to (%d, %d)", droidTile.x, droidTile.y, best.x, best.y);
+	syncDebug("Closed in: droid%d moved from (%d, %d) to (%d, %d)", psDroid->id, droidTile.x, droidTile.y, best.x, best.y);
+	if (psDroid->sMove.psFormation != nullptr)
+	{
+		formationLeave(psDroid->sMove.psFormation, psDroid);
+		psDroid->sMove.psFormation = nullptr;
+	}
+	droidSetPosition(psDroid, world_coord(best.x) + TILE_UNITS / 2, world_coord(best.y) + TILE_UNITS / 2);
+	if (psDroid->action == DACTION_SULK)
+	{
+		psDroid->action = DACTION_NONE;  // It can get going again now.
+	}
+	else if (psDroid->action != DACTION_NONE)
+	{
+		moveDroidToNoFormation(psDroid, psDroid->actionPos.x, psDroid->actionPos.y);
+	}
 }
 
 
@@ -731,11 +947,22 @@ void actionUpdateDroid(DROID *psDroid)
 
 	DROID_ORDER_DATA *order = &psDroid->order;
 
+	actionFreeClosedInDroid(psDroid);
+
 	switch (psDroid->action)
 	{
 	case DACTION_NONE:
 	case DACTION_WAITFORREPAIR:
 		// doing nothing
+		// Don't block the lanes between defences, drive on to the nearest open place.
+		if (psDroid->action == DACTION_NONE && DROID_STOPPED(psDroid)
+		    && (order->type == DORDER_NONE || order->type == DORDER_GUARD)
+		    && (gameTime / GAME_TICKS_PER_UPDATE + psDroid->id) % 16 == 0
+		    && fpathLaneTile(map_coord(psDroid->pos.x), map_coord(psDroid->pos.y), psDroid->getPropulsionStats()->propulsionType))
+		{
+			actionDroid(psDroid, DACTION_MOVE, psDroid->pos.x, psDroid->pos.y);
+			break;
+		}
 		// see if there's anything to shoot.
 		if (psDroid->numWeaps > 0 && !psDroid->isVtol()
 		    && (order->type == DORDER_NONE || order->type == DORDER_HOLD || order->type == DORDER_RTR || order->type == DORDER_GUARD))
@@ -1517,6 +1744,12 @@ void actionUpdateDroid(DROID *psDroid)
 					droidCannotBuild = false; // Just to avoid an empty branch
 				}
 				else
+				if (defenceToSwap(desiredStructure, psDroid->actionPos, order->direction, psDroid->player) != nullptr)
+				{
+					// One of our own defences, that gets replaced by another of its kind
+					droidCannotBuild = false;
+				}
+				else
 				if ((structureAtBuildPosition->pStructureType != desiredStructure) && // ... it's not the exact same type as the droid was ordered to build
 					(structureAtBuildPosition->pStructureType->type == REF_WALLCORNER && desiredStructure->type != REF_WALL)) // and not a wall corner when the droid wants to build a wall
 				{
@@ -1563,6 +1796,23 @@ void actionUpdateDroid(DROID *psDroid)
 		if (actionReachedBuildPos(psDroid, psDroid->actionPos.x, psDroid->actionPos.y, order->direction, order->psStats))
 		{
 			// We're there, go ahead and build or help to build the structure
+			if (const STRUCTURE *replaced = order->psObj == nullptr ? defenceToSwap(order->psStats, psDroid->actionPos, order->direction, psDroid->player) : nullptr)
+			{
+				if (!canAffordSwap(order->psStats, replaced))
+				{
+					// Leave the old defence standing until its replacement can be paid.
+					if (!DROID_STOPPED(psDroid))
+					{
+						moveStopDroid(psDroid);
+					}
+					syncDebug("Reached build target: swap waits for power");
+					break;
+				}
+			}
+			if (actionMoveToOpenBuildPos(psDroid))
+			{
+				break;
+			}
 			bool buildPosEmpty = actionRemoveDroidsFromBuildPos(psDroid->player, psDroid->actionPos, order->direction, order->psStats);
 			if (!buildPosEmpty)
 			{
@@ -1600,10 +1850,11 @@ void actionUpdateDroid(DROID *psDroid)
 						setDroidTarget(psDroid, psStruct);
 						helpBuild = true;
 					}
-					else if ((psStruct->pStructureType->type == REF_WALL ||
-					          psStruct->pStructureType->type == REF_WALLCORNER) &&
-					         (order->psStats->type == REF_DEFENSE ||
-					          order->psStats->type == REF_GATE))
+					else if (((psStruct->pStructureType->type == REF_WALL ||
+					           psStruct->pStructureType->type == REF_WALLCORNER) &&
+					          (order->psStats->type == REF_DEFENSE ||
+					           order->psStats->type == REF_GATE)) ||
+					         defenceToSwap(order->psStats, pos, dir, psDroid->player) != nullptr)
 					{
 						// building a gun tower or gate over a wall - OK
 						if (droidStartBuild(psDroid))
@@ -1657,8 +1908,9 @@ void actionUpdateDroid(DROID *psDroid)
 							setDroidTarget(psDroid, psStruct);
 							helpBuild = true;
 						}
-						else if ((psStruct->pStructureType->type == REF_WALL || psStruct->pStructureType->type == REF_WALLCORNER) &&
-						         (order->psStats->type == REF_DEFENSE || order->psStats->type == REF_GATE))
+						else if (((psStruct->pStructureType->type == REF_WALL || psStruct->pStructureType->type == REF_WALLCORNER) &&
+						          (order->psStats->type == REF_DEFENSE || order->psStats->type == REF_GATE)) ||
+						         defenceToSwap(order->psStats, psDroid->actionPos, dir, psDroid->player) != nullptr)
 						{
 							// building a gun tower over a wall - OK
 							if (droidStartBuild(psDroid))

@@ -274,6 +274,16 @@ union FUNCTIONALITY
 };
 
 //this structure is used whenever an instance of a building is required in game
+/// What the player told a defence about its targets. See defenceorders.h for the values, 0 always means no choice.
+struct DEFENCE_ORDERS
+{
+	uint8_t unit = 0, range = 0, health = 0;
+	uint8_t targetPlayer = 0, targetType = 0;
+	uint32_t targetId = 0;
+
+	bool hasChoice() const { return unit != 0 || range != 0 || health != 0; }
+};
+
 struct STRUCTURE : public BASE_OBJECT
 {
 	STRUCTURE(uint32_t id, unsigned player);
@@ -313,6 +323,7 @@ struct STRUCTURE : public BASE_OBJECT
 	UDWORD lastStateTime;
 	iIMDBaseShape *prebuiltImd;
 	UBYTE productToGroup = UBYTE_MAX;
+	DEFENCE_ORDERS defenceOrders;
 
 	inline Vector2i size() const { return pStructureType->size(rot.direction); }
 };

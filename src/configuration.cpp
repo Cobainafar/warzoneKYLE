@@ -44,6 +44,7 @@
 #include "multiplay.h"
 #include "multistat.h"
 #include "radar.h"
+#include "sensorline.h"
 #include "seqdisp.h"
 #include "texture.h"
 #include "warzoneconfig.h"
@@ -471,6 +472,8 @@ bool loadConfig()
 	}
 	rotateRadar = iniGetBool("rotateRadar", true).value();
 	radarRotationArrow = iniGetBool("radarRotationArrow", true).value();
+	showSensorLine = iniGetBool("showSensorLine", false).value();
+	showRangeLine = iniGetBool("showRangeLine", false).value();
 	hostQuitConfirmation = iniGetBool("hostQuitConfirmation", true).value();
 	war_SetPauseOnFocusLoss(iniGetBool("PauseOnFocusLoss", false).value());
 	NETsetLobbyserverAddress(iniGetString("lobbyserver", std::string(netlobby::GetDefaultLobbyAddress())).value());
@@ -856,6 +859,8 @@ bool saveConfig()
 	iniSetInteger("portMapping", (int)NetPlay.isPortMappingEnabled);
 	iniSetBool("rotateRadar", rotateRadar);
 	iniSetBool("radarRotationArrow", radarRotationArrow);
+	iniSetBool("showSensorLine", showSensorLine);
+	iniSetBool("showRangeLine", showRangeLine);
 	iniSetBool("hostQuitConfirmation", hostQuitConfirmation);
 	iniSetBool("PauseOnFocusLoss", war_GetPauseOnFocusLoss());
 	iniSetString("lobbyserver", NETgetLobbyserverAddress());

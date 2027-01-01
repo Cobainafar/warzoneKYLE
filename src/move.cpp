@@ -196,6 +196,15 @@ bool recvSyncOptChange(NETQUEUE queue)
 			debug(LOG_WZ, "Received formation speed limiting change for player: %d, from: %d", player, queue.index);
 			playerFormationSpeedLimiting[player] = (value != 0);
 			break;
+		case SYNC_OPT_POWER_PRIORITY:
+			if (value >= POWER_PRIORITY_COUNT)
+			{
+				debug(LOG_WARNING, "Invalid power priority %d for player %d", value, player);
+				syncDebug("Invalid power priority: %d", value);
+				return false;
+			}
+			setPowerPriority(player, static_cast<PowerPriority>(value));
+			break;
 		default:
 			debug(LOG_WARNING, "Sync opt change for player: %d, invalid sync opt type: %d", player, optType);
 			syncDebug("Invalid sync opt type: %d", optType);
@@ -597,6 +606,40 @@ void updateDroidOrientation(DROID *psDroid)
 }
 
 
+// Is the tile blocked, also along its edges?
+static bool moveBlockingTile(int x, int y, PROPULSION_TYPE propulsion)
+{
+	return fpathBlockingTile(x, y, propulsion) && !fpathLaneTile(x, y, propulsion);
+}
+
+// Does a straight line lead over one of the defences that droids can drive past along the edges of its tile?
+static bool moveLineHitsLaneStructure(Vector2i src, Vector2i dst, PROPULSION_TYPE propulsion)
+{
+	const Vector2i a = map_coord(Vector2i(std::min(src.x, dst.x), std::min(src.y, dst.y)));
+	const Vector2i b = map_coord(Vector2i(std::max(src.x, dst.x), std::max(src.y, dst.y)));
+	const Vector2i line = dst - src;
+	const int64_t lengthSq = std::max(dot(line, line), 1);
+	for (int y = a.y; y <= b.y; ++y)
+		for (int x = a.x; x <= b.x; ++x)
+		{
+			if (!fpathLaneTile(x, y, propulsion))
+			{
+				continue;
+			}
+			const Vector2i centre = world_coord(Vector2i(x, y)) + Vector2i(TILE_UNITS, TILE_UNITS) / 2;
+			const Vector2i toCentre = centre - src;
+			const int64_t along = std::min(std::max<int64_t>(dot(toCentre, line), 0), lengthSq);
+			const Vector2i nearest = src + Vector2i(static_cast<int>(line.x * along / lengthSq), static_cast<int>(line.y * along / lengthSq));
+			// If the line starts or ends closer to the defence, it's fine as long as it doesn't get any closer.
+			const int allowed = std::min(std::min(iHypot(toCentre), iHypot(centre - dst)) - 1, LANE_PLAN_KEEP_OUT);
+			if (iHypot(nearest - centre) < allowed)
+			{
+				return true;
+			}
+		}
+	return false;
+}
+
 struct BLOCKING_CALLBACK_DATA
 {
 	PROPULSION_TYPE propulsionType;
@@ -608,7 +651,7 @@ struct BLOCKING_CALLBACK_DATA
 static bool moveBlockingTileCallback(Vector2i pos, int32_t dist, void *data_)
 {
 	BLOCKING_CALLBACK_DATA *data = (BLOCKING_CALLBACK_DATA *)data_;
-	data->blocking |= pos != data->src && pos != data->dst && fpathBlockingTile(map_coord(pos.x), map_coord(pos.y), data->propulsionType);
+	data->blocking |= pos != data->src && pos != data->dst && moveBlockingTile(map_coord(pos.x), map_coord(pos.y), data->propulsionType);
 	return !data->blocking;
 }
 
@@ -625,6 +668,7 @@ static int32_t moveDirectPathToWaypoint(DROID *psDroid, unsigned positionIndex)
 	data.src = src;
 	data.dst = dst;
 	rayCast(src, dst, &moveBlockingTileCallback, &data);
+	data.blocking = data.blocking || moveLineHitsLaneStructure(src, dst, data.propulsionType);
 	return data.blocking ? -1 - dist : dist;
 }
 
@@ -922,6 +966,44 @@ static void moveOpenGates(DROID *psDroid)
 	moveOpenGates(psDroid, map_coord(pos));
 }
 
+// keep a droid that drives past a defence along the edges of its tile from driving over the defence itself
+static void moveCalcLaneSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, uint16_t *pSlideDir)
+{
+	const Vector2i move(gameTimeAdjustedAverage(*pmx, EXTRA_PRECISION), gameTimeAdjustedAverage(*pmy, EXTRA_PRECISION));
+	const Vector2i dest = psDroid->pos.xy() + move;
+	const Vector2i tile = map_coord(dest);
+	if (!fpathBlockingTile(tile.x, tile.y, psDroid->getPropulsionStats()->propulsionType))
+	{
+		return;
+	}
+	const Vector2i centre = world_coord(tile) + Vector2i(TILE_UNITS, TILE_UNITS) / 2;
+	const Vector2i delta = psDroid->pos.xy() - centre;
+	const int inwards = -(*pmx / 16 * delta.x + *pmy / 16 * delta.y);
+	const int distSq = dot(delta, delta);
+	if (dot(dest - centre, dest - centre) >= LANE_KEEP_OUT * LANE_KEEP_OUT || inwards <= 0 || distSq == 0)
+	{
+		return;
+	}
+
+	if (psDroid->sMove.Status == MOVESHUFFLE)
+	{
+		psDroid->sMove.Status = MOVEINACTIVE;
+	}
+	if (psDroid->sMove.bumpTime == 0)
+	{
+		psDroid->sMove.bumpTime = gameTime;
+		psDroid->sMove.lastBump = 0;
+		psDroid->sMove.pauseTime = 0;
+		psDroid->sMove.bumpPos = psDroid->pos;
+		psDroid->sMove.bumpDir = psDroid->rot.direction;
+	}
+
+	// Leave only the part of the move that goes around the defence.
+	*pmx += static_cast<int32_t>(static_cast<int64_t>(inwards) * 16 * delta.x / distSq);
+	*pmy += static_cast<int32_t>(static_cast<int64_t>(inwards) * 16 * delta.y / distSq);
+	*pSlideDir = iAtan2(*pmx, *pmy);
+}
+
 // see if a droid has run into a blocking tile
 // TODO See if this function can be simplified.
 static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, uint16_t tarDir, uint16_t *pSlideDir)
@@ -947,9 +1029,10 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 	moveOpenGates(psDroid, Vector2i(ntx, nty));
 
 	// is the new tile blocking?
-	if (!fpathBlockingTile(ntx, nty, propulsion))
+	if (!moveBlockingTile(ntx, nty, propulsion))
 	{
-		// not blocking, don't change the move vector
+		// not blocking, don't change the move vector, except to drive around a defence
+		moveCalcLaneSlide(psDroid, pmx, pmy, pSlideDir);
 		return;
 	}
 
@@ -982,7 +1065,7 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 		vertX = ntx;
 		vertY = my < 0 ? nty + 1 : nty - 1;
 
-		if (fpathBlockingTile(horizX, horizY, propulsion) && fpathBlockingTile(vertX, vertY, propulsion))
+		if (moveBlockingTile(horizX, horizY, propulsion) && moveBlockingTile(vertX, vertY, propulsion))
 		{
 			// in a corner - choose an arbitrary slide
 			if (gameRand(2) == 0)
@@ -996,11 +1079,11 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 				*pmy = 0;
 			}
 		}
-		else if (fpathBlockingTile(horizX, horizY, propulsion))
+		else if (moveBlockingTile(horizX, horizY, propulsion))
 		{
 			*pmy = 0;
 		}
-		else if (fpathBlockingTile(vertX, vertY, propulsion))
+		else if (moveBlockingTile(vertX, vertY, propulsion))
 		{
 			*pmx = 0;
 		}
@@ -1015,7 +1098,7 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 		if ((psDroid->pos.y & TILE_MASK) > TILE_UNITS / 2)
 		{
 			// top half
-			if (fpathBlockingTile(ntx, nty + 1, propulsion))
+			if (moveBlockingTile(ntx, nty + 1, propulsion))
 			{
 				*pmx = 0;
 			}
@@ -1027,7 +1110,7 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 		else
 		{
 			// bottom half
-			if (fpathBlockingTile(ntx, nty - 1, propulsion))
+			if (moveBlockingTile(ntx, nty - 1, propulsion))
 			{
 				*pmx = 0;
 			}
@@ -1043,7 +1126,7 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 		if ((psDroid->pos.x & TILE_MASK) > TILE_UNITS / 2)
 		{
 			// top half
-			if (fpathBlockingTile(ntx + 1, nty, propulsion))
+			if (moveBlockingTile(ntx + 1, nty, propulsion))
 			{
 				*pmy = 0;
 			}
@@ -1055,7 +1138,7 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 		else
 		{
 			// bottom half
-			if (fpathBlockingTile(ntx - 1, nty, propulsion))
+			if (moveBlockingTile(ntx - 1, nty, propulsion))
 			{
 				*pmy = 0;
 			}
@@ -1079,12 +1162,12 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 			if (inty < TILE_UNITS / 2)
 			{
 				// top left
-				if ((mx < 0) && fpathBlockingTile(tx - 1, ty, propulsion))
+				if ((mx < 0) && moveBlockingTile(tx - 1, ty, propulsion))
 				{
 					bJumped = true;
 					jumpy = (jumpy & ~TILE_MASK) - 1;
 				}
-				if ((my < 0) && fpathBlockingTile(tx, ty - 1, propulsion))
+				if ((my < 0) && moveBlockingTile(tx, ty - 1, propulsion))
 				{
 					bJumped = true;
 					jumpx = (jumpx & ~TILE_MASK) - 1;
@@ -1093,12 +1176,12 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 			else
 			{
 				// bottom left
-				if ((mx < 0) && fpathBlockingTile(tx - 1, ty, propulsion))
+				if ((mx < 0) && moveBlockingTile(tx - 1, ty, propulsion))
 				{
 					bJumped = true;
 					jumpy = (jumpy & ~TILE_MASK) + TILE_UNITS;
 				}
-				if ((my >= 0) && fpathBlockingTile(tx, ty + 1, propulsion))
+				if ((my >= 0) && moveBlockingTile(tx, ty + 1, propulsion))
 				{
 					bJumped = true;
 					jumpx = (jumpx & ~TILE_MASK) - 1;
@@ -1110,12 +1193,12 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 			if (inty < TILE_UNITS / 2)
 			{
 				// top right
-				if ((mx >= 0) && fpathBlockingTile(tx + 1, ty, propulsion))
+				if ((mx >= 0) && moveBlockingTile(tx + 1, ty, propulsion))
 				{
 					bJumped = true;
 					jumpy = (jumpy & ~TILE_MASK) - 1;
 				}
-				if ((my < 0) && fpathBlockingTile(tx, ty - 1, propulsion))
+				if ((my < 0) && moveBlockingTile(tx, ty - 1, propulsion))
 				{
 					bJumped = true;
 					jumpx = (jumpx & ~TILE_MASK) + TILE_UNITS;
@@ -1124,12 +1207,12 @@ static void moveCalcBlockingSlide(DROID *psDroid, int32_t *pmx, int32_t *pmy, ui
 			else
 			{
 				// bottom right
-				if ((mx >= 0) && fpathBlockingTile(tx + 1, ty, propulsion))
+				if ((mx >= 0) && moveBlockingTile(tx + 1, ty, propulsion))
 				{
 					bJumped = true;
 					jumpy = (jumpy & ~TILE_MASK) + TILE_UNITS;
 				}
-				if ((my >= 0) && fpathBlockingTile(tx, ty + 1, propulsion))
+				if ((my >= 0) && moveBlockingTile(tx, ty + 1, propulsion))
 				{
 					bJumped = true;
 					jumpx = (jumpx & ~TILE_MASK) + TILE_UNITS;
@@ -1358,7 +1441,10 @@ static bool moveReachedWayPoint(DROID *psDroid)
 		}
 	}
 
-	if (last && psDroid->sMove.bumpTime != 0)
+	// Don't stop in a lane between defences just because of bumping into something, try for a while to get out of it first.
+	const bool tryToLeaveLane = last && psDroid->sMove.bumpTime != 0 && gameTime - psDroid->sMove.bumpTime < 5 * GAME_TICKS_PER_SEC
+	                            && fpathLaneTile(map_coord(psDroid->pos.x), map_coord(psDroid->pos.y), psDroid->getPropulsionStats()->propulsionType);
+	if (last && psDroid->sMove.bumpTime != 0 && !tryToLeaveLane)
 	{
 		// Make waypoint tolerance 1 tile after 0 seconds, 2 tiles after 3 seconds, X tiles after (X + 1)² seconds.
 		sqprecision = (gameTime - psDroid->sMove.bumpTime + GAME_TICKS_PER_SEC) * (TILE_UNITS * TILE_UNITS / GAME_TICKS_PER_SEC);

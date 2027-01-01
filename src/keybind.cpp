@@ -47,6 +47,7 @@
 #include "effects.h"
 #include "component.h"
 #include "radar.h"
+#include "sensorline.h"
 #include "structure.h"
 // FIXME Direct iVis implementation include!
 #include "lib/ivis_opengl/screen.h"
@@ -83,6 +84,7 @@
 #include "activity.h"
 
 #include "screens/ingameopscreen.h"
+#include "screens/techtreescreen.h"
 #include "titleui/options/optionsforms.h"
 
 /*
@@ -1780,6 +1782,15 @@ void	kf_ChooseResearch()
 }
 
 // --------------------------------------------------------------------------
+void	kf_ToggleTechTree()
+{
+	if (!InGameOpUp && !isInGamePopupUp)
+	{
+		toggleTechTreeScreen();
+	}
+}
+
+// --------------------------------------------------------------------------
 void	kf_ChooseBuild()
 {
 	/* not supported if a spectator */
@@ -2455,6 +2466,16 @@ void kf_NormalSpeed()
 }
 
 // --------------------------------------------------------------------------
+
+void kf_ToggleSensorLine()
+{
+	toggleSensorLine();
+}
+
+void kf_ToggleRangeLine()
+{
+	toggleRangeLine();
+}
 
 void kf_ToggleRadarAllyEnemy()
 {

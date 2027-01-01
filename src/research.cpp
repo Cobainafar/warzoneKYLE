@@ -32,6 +32,7 @@
 #include "objects.h"
 #include "lib/gamelib/gtime.h"
 #include "research.h"
+#include "autoresearch.h"
 #include "message.h"
 #include "lib/sound/audio.h"
 #include "lib/sound/audio_id.h"
@@ -1172,6 +1173,39 @@ static void makeComponentAvailable(UBYTE &state)
 	}
 }
 
+/// Say "<topic>, research completed". The recordings are named after the topic's English name.
+/// Topics without a recording, or several finishing at once, get the short line without the name.
+static void announceResearchCompleted(const RESEARCH &research)
+{
+	std::string path = "audio/research/";
+	const size_t prefixLength = path.size();
+	for (const char c : research.name.toUtf8())
+	{
+		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+		{
+			path += c;
+		}
+		else if (c >= 'A' && c <= 'Z')
+		{
+			path += static_cast<char>(c - 'A' + 'a');
+		}
+		else if (path.size() > prefixLength && path.back() != '-')
+		{
+			path += '-';
+		}
+	}
+	if (path.back() == '-')
+	{
+		path.pop_back();
+	}
+	path += ".ogg";
+
+	if (!audio_QueueVoiceLine(path.c_str(), 2))
+	{
+		audio_QueueTrackMinDelay(ID_SOUND_RESEARCH_COMPLETED, 3 * GAME_TICKS_PER_SEC);
+	}
+}
+
 /* process the results of a completed research topic */
 void researchResult(UDWORD researchIndex, UBYTE player, bool bDisplay, STRUCTURE *psResearchFacility, bool bTrigger)
 {
@@ -1249,7 +1283,7 @@ void researchResult(UDWORD researchIndex, UBYTE player, bool bDisplay, STRUCTURE
 		//only play sound if major topic
 		if (player == selectedPlayer)
 		{
-			audio_QueueTrack(ID_SOUND_MAJOR_RESEARCH);
+			announceResearchCompleted(*pResearch);
 		}
 
 		//check there is viewdata for the research topic - just don't add message if not!
@@ -1265,7 +1299,7 @@ void researchResult(UDWORD researchIndex, UBYTE player, bool bDisplay, STRUCTURE
 	}
 	else if (player == selectedPlayer && bDisplay)
 	{
-		audio_QueueTrack(ID_SOUND_RESEARCH_COMPLETED);
+		announceResearchCompleted(*pResearch);
 	}
 
 	if (player == selectedPlayer && bDisplay)
@@ -1295,6 +1329,7 @@ bool ResearchShutDown()
 /*This function is called when a game finishes*/
 void ResearchRelease()
 {
+	AutoResearch::reset();
 	asResearch.clear();
 	researchUpgradeCalcMode = nullopt;
 	resCategories.clear();

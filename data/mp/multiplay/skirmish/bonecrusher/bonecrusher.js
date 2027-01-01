@@ -120,7 +120,7 @@ var maxFixers = 5;
 var maxJammers = 2;
 //var maxScouts = 2;
 
-const maxExtractors = 40;
+const maxExtractors = Infinity;
 var maxGenerators = 10;
 
 // Performance limits

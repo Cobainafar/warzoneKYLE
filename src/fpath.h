@@ -97,6 +97,20 @@ bool fpathIsEquivalentBlocking(PROPULSION_TYPE propulsion1, int player1, FPATH_M
  *  @return true if the given tile is blocking for this droid
  */
 bool fpathBlockingTile(SDWORD x, SDWORD y, PROPULSION_TYPE propulsion);
+/** Distance in world units from the centre of a defence on a lane tile that units keep while driving past it. */
+#define LANE_KEEP_OUT 48
+/** The same distance for planning, a bit more so that units don't scrape along the defence. */
+#define LANE_PLAN_KEEP_OUT 56
+
+/** Function that checks if units can drive past the structure on a tile, along the edges of the tile.
+ *
+ *  Small defences that don't link up, such as pits and towers, fill their tile for building,
+ *  but leave lanes along its edges for the units of all players. Walls, hardpoints and tank traps don't.
+ *
+ *  @return true for such a tile, unless the tiles on two opposite sides leave no room to get past
+ */
+bool fpathLaneTile(SDWORD x, SDWORD y, PROPULSION_TYPE propulsion);
+
 bool fpathDroidBlockingTile(DROID *psDroid, int x, int y, FPATH_MOVETYPE moveType);
 bool fpathBaseBlockingTile(SDWORD x, SDWORD y, PROPULSION_TYPE propulsion, int player, FPATH_MOVETYPE moveType);
 

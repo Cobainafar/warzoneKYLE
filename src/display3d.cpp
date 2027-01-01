@@ -69,6 +69,9 @@
 #include "intdisplay.h"
 #include "radar.h"
 #include "display3d.h"
+#include "sensorline.h"
+#include "defenceorders.h"
+#include "hci/orderbox.h"
 #include "lighting.h"
 #include "console.h"
 #include "projectile.h"
@@ -432,6 +435,10 @@ public:
 
 					droidsToDraw.push_back(psDroid);
 				}
+				else if (getDroidLevel(psDroid) > 0)
+				{
+					rankedDroids.push_back(psDroid);
+				}
 			}
 		}
 	}
@@ -482,6 +489,20 @@ public:
 		}
 	}
 
+	/// Marks what the player told the selected defences to attack.
+	void addOrderedTargetsToRender()
+	{
+		for (const STRUCTURE *psStruct : selectedDefences())
+		{
+			const BASE_OBJECT *psTarget = defenceOrderedTarget(psStruct);
+			if (psTarget != nullptr && psTarget->sDisplay.frameNumber == currentGameFrame && psTarget->visibleForLocalDisplay()
+			    && std::find(orderedTargets.begin(), orderedTargets.end(), psTarget) == orderedTargets.end())
+			{
+				orderedTargets.push_back(psTarget);
+			}
+		}
+	}
+
 	void addStructureTargetingGfxToRender()
 	{
 		// Future todo: make this instanced as well?
@@ -494,6 +515,10 @@ public:
 		// 1. box + power bars rects
 		batchedMultiRectRenderer.drawRects(0);
 		// 2. droid rank images
+		for (DROID *psDroid : rankedDroids)  // Not selected, but their rank always shows
+		{
+			drawDroidRank(psDroid);
+		}
 		for (DROID *psDroid : droidsToDraw)
 		{
 			/* Write the droid rank out */
@@ -548,6 +573,11 @@ public:
 			}
 		}
 
+		for (const BASE_OBJECT *psTarget : orderedTargets)
+		{
+			iV_DrawImage(IntImages, getTargettingGfx(), psTarget->sDisplay.screenX, psTarget->sDisplay.screenY);
+		}
+
 		// draw last rects
 		batchedMultiRectRenderer.drawRects(4);
 	}
@@ -562,8 +592,10 @@ public:
 	void clear()
 	{
 		droidsToDraw.clear();
+		rankedDroids.clear();
 		structsToDraw.clear();
 		renderStructureTargetingGfx = false;
+		orderedTargets.clear();
 		batchedMultiRectRenderer.clear();
 	}
 
@@ -574,8 +606,10 @@ public:
 	}
 private:
 	std::vector<DROID *> droidsToDraw;
+	std::vector<DROID *> rankedDroids;
 	std::vector<STRUCTURE *> structsToDraw;
 	bool renderStructureTargetingGfx = false;
+	std::vector<const BASE_OBJECT *> orderedTargets;
 	BatchedMultiRectRenderer batchedMultiRectRenderer;
 };
 
@@ -1046,6 +1080,10 @@ void draw3DScene()
 	/* Have we released the drag box? */
 	if (dragBox3D.status == DRAG_RELEASED)
 	{
+		if (wallDrag.status == DRAG_INACTIVE && buildState == BUILD3D_NONE)
+		{
+			selectDefencesIn(dragQuad);
+		}
 		dragBox3D.status = DRAG_INACTIVE;
 	}
 
@@ -1140,14 +1178,16 @@ void draw3DScene()
 		char buildInfo[255];
 		bool showMs = (gameTimeGetMod() < Rational(1, 4));
 		getAsciiTime(buildInfo, showMs ? graphicsTime : gameTime, showMs);
-		txtLevelName.render(RET_X + 134, 410 + E_H, WZCOL_TEXT_MEDIUM);
 		const DebugInputManager& dbgInputManager = gInputManager.debugManager();
+		const int lowestText = (dbgInputManager.debugMappingsAllowed() ? 436 : 422) + E_H;
+		const int shift = aboveOrderBox(lowestText) - lowestText;
+		txtLevelName.render(RET_X + 134, 410 + E_H + shift, WZCOL_TEXT_MEDIUM);
 		if (dbgInputManager.debugMappingsAllowed())
 		{
-			txtDebugStatus.render(RET_X + 134, 436 + E_H, WZCOL_TEXT_MEDIUM);
+			txtDebugStatus.render(RET_X + 134, 436 + E_H + shift, WZCOL_TEXT_MEDIUM);
 		}
 		txtCurrentTime.setText(buildInfo, font_small);
-		txtCurrentTime.render(RET_X + 134, 422 + E_H, WZCOL_TEXT_MEDIUM);
+		txtCurrentTime.render(RET_X + 134, 422 + E_H + shift, WZCOL_TEXT_MEDIUM);
 	}
 
 	while (playerPos.r.y > DEG(360))
@@ -1547,6 +1587,8 @@ static void drawTiles(iView *player, LightingData& lightData, LightMap& lightmap
 	{
 		doConstructionLines(viewMatrix);
 	}
+	updateSensorLine();
+	drawSensorLine(viewMatrix);
 	locateMouse();
 
 	{
@@ -2065,8 +2107,9 @@ static void displayStaticObjects(const glm::mat4 &viewMatrix, const glm::mat4 &p
 //	pie_SetDepthOffset(0.0f);
 }
 
-static bool tileHasIncompatibleStructure(MAPTILE const *tile, STRUCTURE_STATS const *stats, int moduleIndex)
+static bool tileHasIncompatibleStructure(Vector2i pos, uint16_t direction, unsigned player, STRUCTURE_STATS const *stats, int moduleIndex)
 {
+	MAPTILE const *tile = worldTile(pos);
 	STRUCTURE *psStruct = castStructure(tile->psObject);
 	if (psStruct == nullptr)
 	{
@@ -2084,6 +2127,10 @@ static bool tileHasIncompatibleStructure(MAPTILE const *tile, STRUCTURE_STATS co
 	{
 		return false;
 	}
+	if (defenceToSwap(stats, pos, direction, player) != nullptr)
+	{
+		return false;
+	}
 	return true;
 }
 
@@ -2094,7 +2141,7 @@ static void drawLineBuild(uint8_t player, STRUCTURE_STATS const *psStats, Vector
 	for (int i = 0; i < lb.count; ++i)
 	{
 		Vector2i cur = lb[i];
-		if (tileHasIncompatibleStructure(worldTile(cur), psStats, 0))
+		if (tileHasIncompatibleStructure(cur, direction, player, psStats, 0))
 		{
 			continue;  // construction has started
 		}
@@ -2140,7 +2187,7 @@ static void renderBuildOrder(uint8_t droidPlayer, DroidOrder const &order, STRUC
 	{
 		drawLineBuild(droidPlayer, stats, pos, order.pos2, order.direction, state);
 	}
-	if ((order.type == DORDER_BUILD || order.type == DORDER_BUILDMODULE) && !tileHasIncompatibleStructure(mapTile(map_coord(pos)), stats, order.index))
+	if ((order.type == DORDER_BUILD || order.type == DORDER_BUILDMODULE) && !tileHasIncompatibleStructure(pos, order.direction, droidPlayer, stats, order.index))
 	{
 		StructureBounds b = getStructureBounds(stats, pos, order.direction);
 		int z = 0;
@@ -3426,6 +3473,7 @@ static void	drawStructureSelections()
 	batchedObjectStatusRenderer.addStructureSelectionsToRender(selectedPlayer, psClickedOn, bMouseOverOwnStructure);
 
 	batchedObjectStatusRenderer.addStructureTargetingGfxToRender();
+	batchedObjectStatusRenderer.addOrderedTargetsToRender();
 
 	if (bMouseOverStructure && !bMouseOverOwnStructure)
 	{

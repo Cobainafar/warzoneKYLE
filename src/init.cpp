@@ -1408,6 +1408,7 @@ bool stageOneShutDown()
 
 	if (!audio_Disabled())
 	{
+		audio_ReleaseVoiceLines(false);
 		sound_CheckAllUnloaded();
 	}
 

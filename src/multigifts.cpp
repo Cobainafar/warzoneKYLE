@@ -716,48 +716,6 @@ bool recvAlliance(NETQUEUE queue, bool allowAudio)
 }
 
 
-// ////////////////////////////////////////////////////////////////////////////
-// add an artifact on destruction if required.
-void  technologyGiveAway(const STRUCTURE *pS)
-{
-	// If a fully built factory (or with modules under construction) which is our responsibility got destroyed
-	if (pS->pStructureType->type == REF_FACTORY && (pS->status == SS_BUILT || pS->currentBuildPts >= pS->body))
-	{
-		syncDebug("Adding artefact.");
-	}
-	else
-	{
-		syncDebug("Not adding artefact.");
-		return;
-	}
-
-	int featureIndex;
-	for (featureIndex = 0; featureIndex < asFeatureStats.size() && asFeatureStats[featureIndex].subType != FEAT_GEN_ARTE; ++featureIndex) {}
-	if (featureIndex >= asFeatureStats.size())
-	{
-		debug(LOG_WARNING, "No artefact feature!");
-		return;
-	}
-
-	uint32_t x = map_coord(pS->pos.x), y = map_coord(pS->pos.y);
-	if (!pickATileGen(&x, &y, LOOK_FOR_EMPTY_TILE, zonedPAT))
-	{
-		syncDebug("Did not find location for oil drum.");
-		debug(LOG_FEATURE, "Unable to find a free location.");
-		return;
-	}
-	FEATURE *pF = buildFeature(&asFeatureStats[featureIndex], world_coord(x), world_coord(y), false);
-	if (pF)
-	{
-		pF->player = pS->player;
-		syncDebugFeature(pF, '+');
-	}
-	else
-	{
-		debug(LOG_ERROR, "Couldn't build artefact?");
-	}
-}
-
 /** Sends a build order for the given feature type to all players
  *  \param subType the type of feature to build
  *  \param x,y the coordinates to place the feature at

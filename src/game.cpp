@@ -56,6 +56,7 @@
 #include "order.h"
 #include "action.h"
 #include "research.h"
+#include "autoresearch.h"
 #include "power.h"
 #include "projectile.h"
 #include "loadsave.h"
@@ -71,6 +72,7 @@
 #include "campaigninfo.h"
 #include "scores.h"
 #include "design.h"
+#include "defenceorders.h"
 #include "component.h"
 #include "radar.h"
 #include "cmddroid.h"
@@ -3354,6 +3356,15 @@ bool loadGame(const GameLoadDetails& gameToLoad, bool keepObjects, bool freeMem)
 			debug(LOG_ERROR, "failed to load %s", aFileName);
 			// currently not fatal if this fails
 		}
+
+		// load the research goals, and which facilities work toward them
+		aFileName[fileExten] = '\0';
+		strcat(aFileName, "autoresearch.json");
+		if (!AutoResearch::load(aFileName))
+		{
+			debug(LOG_ERROR, "failed to load %s", aFileName);
+			// not fatal
+		}
 	}
 
 	if (saveGameVersion >= VERSION_11)
@@ -3741,6 +3752,11 @@ bool saveGame(const char *aFileName, GAME_TYPE saveType, bool isAutoSave)
 	CurrentFileName[fileExtension] = '\0';
 	strcat(CurrentFileName, "guidetopics.json");
 	writeSaveGuideTopics(CurrentFileName);
+
+	// save the research goals, and which facilities work toward them
+	CurrentFileName[fileExtension] = '\0';
+	strcat(CurrentFileName, "autoresearch.json");
+	AutoResearch::save(CurrentFileName);
 
 	//create the droids filename
 	CurrentFileName[fileExtension] = '\0';
@@ -4781,6 +4797,11 @@ static bool loadMainFileFinal(const std::string &fileName)
 			save.nextArrayItem();
 			continue;
 		}
+		const int powerPriority = save.value("powerPriority", 0).toInt();
+		if (powerPriority >= 0 && powerPriority < POWER_PRIORITY_COUNT)
+		{
+			setPowerPriority(index, static_cast<PowerPriority>(powerPriority));
+		}
 		auto value = save.value("recycled_droids").jsonValue();
 		for (const auto &v : value)
 		{
@@ -4863,6 +4884,7 @@ static bool writeMainFile(const std::string &fileName, SDWORD saveType)
 	{
 		save.setValue("index", i);
 		save.setValue("power", getPower(i));
+		save.setValue("powerPriority", static_cast<int>(getPowerPriority(i)));
 		save.setVector2i("iTranspEntryTile", Vector2i(mission.iTranspEntryTileX[i], mission.iTranspEntryTileY[i]));
 		save.setVector2i("iTranspExitTile", Vector2i(mission.iTranspExitTileX[i], mission.iTranspExitTileY[i]));
 		save.setValue("aDefaultSensor", aDefaultSensor[i]);
@@ -6762,6 +6784,7 @@ bool writeStructFile(const char *pFileName)
 #endif
 				}
 			}
+			saveDefenceOrders(ini, psCurr);
 			ini.setValue("currentBuildPts", psCurr->currentBuildPts);
 			if (psCurr->pFunctionality)
 			{
@@ -6911,6 +6934,7 @@ bool loadSaveStructurePointers(const WzString& filename, PerPlayerStructureLists
 				}
 			}
 		}
+		loadDefenceOrders(ini, psStruct);
 		if (ini.contains("Factory/commander/id")) {
 				ASSERT(psStruct->pStructureType->type == REF_FACTORY || psStruct->pStructureType->type == REF_CYBORG_FACTORY
 				       || psStruct->pStructureType->type == REF_VTOL_FACTORY, "Bad type");

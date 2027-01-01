@@ -245,7 +245,9 @@ bool recvLasSat(NETQUEUE queue)
 		psStruct->asWeaps[0].lastFired = gameTime;
 		psStruct->asWeaps[0].ammo = 1; // abducting this field for keeping track of triggers
 
-		// Play 5 second countdown message
+		// Warn everybody. The place also flashes on the minimap until the strike.
+		const std::string warning = astringf(_("Laser Satellite strike in %u seconds!"), LAS_SAT_DELAY);
+		addConsoleMessage(warning.c_str(), CENTRE_JUSTIFY, SYSTEM_MESSAGE);
 		audio_QueueTrackPos(ID_SOUND_LAS_SAT_COUNTDOWN, psObj->pos.x, psObj->pos.y, psObj->pos.z);
 	}
 

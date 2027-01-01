@@ -27,6 +27,8 @@
 #include "../qtscript.h"
 #include "../component.h"
 #include "../mission.h"
+#include "../autoresearch.h"
+#include "../screens/techtreescreen.h"
 
 STRUCTURE *ResearchController::highlightedFacility = nullptr;
 
@@ -147,16 +149,17 @@ void ResearchController::startResearch(RESEARCH &research)
 
 	ASSERT_NOT_NULLPTR_OR_RETURN(, facility);
 	auto psResFacilty = &facility->pFunctionality->researchFacility;
+	AutoResearch::pickByHand(facility, research.index);  // Before going back to the goals
 
 	if (psResFacilty->psSubject)
 	{
-		cancelResearch(facility);
+		::cancelResearch(facility, ModeQueue);
 	}
 
 	STRUCTURE *psLab = findResearchingFacilityByResearchIndex(selectedPlayer, research.ref - STAT_RESEARCH);
 	if (psLab != nullptr)
 	{
-		cancelResearch(psLab); //Clear it out of this lab as we are now researching it in another.
+		::cancelResearch(psLab, ModeQueue); //Clear it out of this lab as we are now researching it in another.
 	}
 
 	// Say that we want to do research [sic].
@@ -643,6 +646,145 @@ private:
 	AllyResearchsIcons allyResearchIcons;
 };
 
+/// A small button for the top edge of the research menus
+class ResearchHeaderButton: public W_BUTTON
+{
+protected:
+	void displayButton(int xOffset, int yOffset, PIELIGHT edge, PIELIGHT fill, PIELIGHT ink, const WzString &label, const std::function<void (int x, int y)> &drawMark, int markWidth)
+	{
+		const int x0 = x() + xOffset, y0 = y() + yOffset;
+		pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), fill);
+		if ((getState() & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0)
+		{
+			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 50));
+		}
+		iV_Box(x0, y0, x0 + width(), y0 + height(), edge);
+		text.setText(label, font_small);
+		const int textX = x0 + (width() - text->width() - markWidth) / 2 + markWidth;
+		drawMark(textX - markWidth, y0 + height() / 2);
+		text->render(textX, y0 + (height() - text->lineSize()) / 2 - text->aboveBase(), ink);
+	}
+
+	void run(W_CONTEXT *) override
+	{
+		text.tick();
+	}
+
+private:
+	WzCachedText text;
+};
+
+class TechTreeButton: public ResearchHeaderButton
+{
+public:
+	TechTreeButton()
+	{
+		setTip(std::string(_("Search for a tech, see how to get there, and choose research goals")));
+		addOnClickHandler([](W_BUTTON &) { widgScheduleTask([]() { toggleTechTreeScreen(); }); });
+	}
+
+protected:
+	void display(int xOffset, int yOffset) override
+	{
+		const PIELIGHT gold = pal_RGBA(255, 212, 92, 255);
+		displayButton(xOffset, yOffset, gold, pal_RGBA(59, 52, 120, 255), pal_RGBA(255, 233, 168, 255), WzString::fromUtf8(_("Tech tree")), [gold](int x0, int y0) {
+			pie_UniTransBoxFill(x0, y0 - 1, x0 + 3, y0 + 2, gold);
+			pie_UniTransBoxFill(x0 + 9, y0 - 4, x0 + 12, y0 - 1, gold);
+			pie_UniTransBoxFill(x0 + 9, y0 + 2, x0 + 12, y0 + 5, gold);
+			iV_Line(x0 + 3, y0, x0 + 6, y0, gold);
+			iV_Line(x0 + 6, y0 - 3, x0 + 6, y0 + 3, gold);
+			iV_Line(x0 + 6, y0 - 3, x0 + 9, y0 - 3, gold);
+			iV_Line(x0 + 6, y0 + 3, x0 + 9, y0 + 3, gold);
+		}, 18);
+	}
+};
+
+/// Lets a research facility work toward the research goals by itself
+class AutoResearchButton: public ResearchHeaderButton
+{
+public:
+	AutoResearchButton(const std::shared_ptr<ResearchController> &_controller, size_t _objectIndex)
+		: controller(_controller)
+		, objectIndex(_objectIndex)
+	{
+		addOnClickHandler([](W_BUTTON &button) {
+			auto facility = static_cast<AutoResearchButton &>(button).facility();
+			if (facility == nullptr)
+			{
+				return;
+			}
+			const bool enable = !AutoResearch::isAuto(facility);
+			AutoResearch::setAuto(facility, enable);
+		});
+	}
+
+	std::string getTip() override
+	{
+		const auto facility = this->facility();
+		if (facility == nullptr)
+		{
+			return "";
+		}
+		if (!AutoResearch::isAuto(facility))
+		{
+			return _("Auto is off. Click to let this station work toward your research goals, or pick the cheapest research if you have none.");
+		}
+		return std::string(_("Auto is on. Click to turn it off.")) + "\n" + AutoResearch::status(facility).text.toUtf8();
+	}
+
+protected:
+	void display(int xOffset, int yOffset) override
+	{
+		const auto facility = this->facility();
+		const bool on = AutoResearch::isAuto(facility);
+		const auto status = AutoResearch::status(facility);
+		const PIELIGHT lamp = !on ? pal_RGBA(154, 160, 216, 255) : status.waiting ? pal_RGBA(255, 176, 32, 255) : pal_RGBA(125, 255, 138, 255);
+		displayButton(xOffset, yOffset, on ? researchGoalColour(status.goal) : pal_RGBA(109, 114, 180, 255), on ? researchGoalFill(status.goal) : pal_RGBA(28, 24, 80, 255),
+		              on ? WZCOL_TEXT_BRIGHT : pal_RGBA(195, 200, 236, 255), WzString::fromUtf8(_("Auto")), [on, lamp](int x0, int y0) {
+			if (on)
+			{
+				pie_UniTransBoxFill(x0, y0 - 3, x0 + 6, y0 + 3, lamp);
+			}
+			else
+			{
+				iV_Box(x0, y0 - 3, x0 + 6, y0 + 3, lamp);
+			}
+		}, 10);
+		if (!on || !status.waiting)
+		{
+			return;
+		}
+		// Say why on the empty picture below
+		WzString reason = WzString::fromUtf8(status.needsPower ? _("No power") : _("Idle"));
+		if (!status.needsPower && status.waitMs.has_value())
+		{
+			const unsigned seconds = static_cast<unsigned>(*status.waitMs / 1000);
+			reason = WzString::format(_("Wait %u:%02u"), seconds / 60, seconds % 60);
+		}
+		reasonText.setText(reason, font_small);
+		const int x0 = x() + xOffset, bottom = y() + yOffset + height() + OBJ_BUTHEIGHT;
+		const int top = bottom - reasonText->lineSize() - 2;
+		pie_UniTransBoxFill(x0 + 1, top, x0 + OBJ_BUTWIDTH - 1, bottom, pal_RGBA(0, 0, 0, 190));
+		reasonText->render(x0 + (OBJ_BUTWIDTH - reasonText->width()) / 2, top + 1 - reasonText->aboveBase(), lamp);
+	}
+
+	void run(W_CONTEXT *context) override
+	{
+		ResearchHeaderButton::run(context);
+		reasonText.tick();
+	}
+
+private:
+	STRUCTURE *facility()
+	{
+		return objectIndex < controller->objectsSize() ? controller->getObjectAt(objectIndex) : nullptr;
+	}
+
+	std::shared_ptr<ResearchController> controller;
+	size_t objectIndex;
+	WzCachedText reasonText;
+};
+
 class ResearchObjectsForm: public ObjectsForm
 {
 private:
@@ -656,6 +798,7 @@ public:
 		auto widget = std::make_shared<make_shared_enabler>();
 		widget->controller = controller;
 		widget->initialize();
+		widget->addAutoButtons();
 		return widget;
 	}
 
@@ -675,8 +818,31 @@ protected:
 		return *controller.get();
 	}
 
+	void display(int xOffset, int yOffset) override
+	{
+		BaseWidget::display(xOffset, yOffset);
+		for (size_t i = 0; i < autoButtons.size(); ++i)
+		{
+			autoButtons[i]->show(i < controller->objectsSize());
+		}
+	}
+
 private:
+	void addAutoButtons()
+	{
+		constexpr int WIDTH = 49, HEIGHT = 15;
+		const int left = (OBJ_BACKWIDTH - OBJ_BUTWIDTH * 5 - STAT_GAP * 4) / 2;
+		for (size_t i = 0; i < 5; ++i)
+		{
+			auto button = std::make_shared<AutoResearchButton>(controller, i);
+			attach(button);
+			button->setGeometry(left + static_cast<int>(i) * (OBJ_BUTWIDTH + OBJ_GAP), 3, WIDTH, HEIGHT);
+			autoButtons.push_back(button);
+		}
+	}
+
 	std::shared_ptr<ResearchController> controller;
+	std::vector<std::shared_ptr<AutoResearchButton>> autoButtons;
 };
 
 class ResearchStatsForm: public ObjectStatsForm
@@ -692,6 +858,9 @@ public:
 		auto widget = std::make_shared<make_shared_enabler>();
 		widget->controller = controller;
 		widget->initialize();
+		auto techTreeButton = std::make_shared<TechTreeButton>();
+		widget->attach(techTreeButton);
+		techTreeButton->setGeometry(4, 2, STAT_WIDTH - CLOSE_WIDTH - 8, 15);
 		return widget;
 	}
 
@@ -732,6 +901,7 @@ std::shared_ptr<StatsForm> ResearchController::makeStatsForm()
 
 void ResearchController::cancelResearch(STRUCTURE *facility)
 {
+	AutoResearch::cancelledByHand(facility);
 	::cancelResearch(facility, ModeQueue);
 }
 
@@ -744,6 +914,7 @@ void ResearchController::requestResearchCancellation(STRUCTURE *facility)
 
 	if (!StructureIsOnHoldPending(facility))
 	{
+		AutoResearch::setAuto(facility, false);
 		holdResearch(facility, ModeQueue);
 		return;
 	}

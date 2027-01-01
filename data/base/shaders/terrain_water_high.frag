@@ -95,7 +95,12 @@ vec4 main_bumpMapping()
 	foam *= texture2DArray(tex_sm, vec3(vec2(uv2.x, uv2.y), 1.0), WZ_MIP_LOAD_BIAS).r;
 	foam = (foam+pow(length(N.xz),2.5)*1000.0)*d*d ;
 	foam = clamp(foam, 0.0, 0.2);
-	vec3 waterColor = vec3(0.18,0.33,0.42);
+	// depth is 0.5 where the water meets the ground and 0 where it is deep
+	float shallow = smoothstep(0.12, 0.5, depth);
+	vec3 waterColor = mix(vec3(0.17,0.32,0.39), vec3(0.34,0.48,0.46), shallow);
+	// broken line of foam that laps against the shore
+	float lap = 0.03 * sin(timeSec * 0.9 + noise * 9.0);
+	float shoreFoam = smoothstep(0.33 + lap, 0.45 + lap, depth) * smoothstep(0.04, 0.30, noise + 0.22 * smoothstep(0.42, 0.5, depth));
 
 	// Light
 	float diffuseFactor = lambertTerm(N, lightDir);
@@ -114,6 +119,8 @@ vec4 main_bumpMapping()
 	finalColor.rgb = ambientColor.rgb + diffuseColor.rgb + specColor.rgb;
 	finalColor.rgb = mix(finalColor.rgb, (finalColor.rgb+vec3(1.0,0.8,0.63))*0.5, fresnel);
 	finalColor.a = (ambientColor.a + diffuseColor.a + specColor.a) * (1.0-depth);
+	finalColor.rgb = mix(finalColor.rgb, (ambientLight.rgb + diffuseLight.rgb * diffuseFactor) * vec3(0.55,0.60,0.60), shoreFoam * 0.60);
+	finalColor.a = clamp(finalColor.a + 0.10 * (1.0 - shallow) + shoreFoam * 0.45, 0.0, 1.0);
 
 	vec4 lightmap = texture(lightmap_tex, uvLightmap, 0.0);
 	finalColor.rgb = blendAddEffectLighting(finalColor.rgb, (lightmap.rgb / 1.5f)); // additive color (from environmental point lights / effects)

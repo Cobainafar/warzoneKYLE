@@ -364,6 +364,32 @@ bool fpathBlockingTile(SDWORD x, SDWORD y, PROPULSION_TYPE propulsion)
 }
 
 
+static bool laneStructure(SDWORD x, SDWORD y)
+{
+	if (!tileOnMap(x, y))
+	{
+		return false;
+	}
+	STRUCTURE const *psStruct = castStructure(mapTile(x, y)->psObject);
+	return psStruct != nullptr && psStruct->pStructureType->type == REF_DEFENSE && !psStruct->pStructureType->combinesWithWall
+	       && psStruct->pStructureType->baseWidth == 1 && psStruct->pStructureType->baseBreadth == 1;
+}
+
+bool fpathLaneTile(SDWORD x, SDWORD y, PROPULSION_TYPE propulsion)
+{
+	if (propulsion == PROPULSION_TYPE_LIFT || propulsion == PROPULSION_TYPE_PROPELLOR || !laneStructure(x, y)
+	    || x < scrollMinX + 1 || y < scrollMinY + 1 || x >= scrollMaxX - 1 || y >= scrollMaxY - 1
+	    || (blockTile(x, y, 0) & prop2bits(propulsion)) != 0)
+	{
+		return false;
+	}
+	const auto solid = [propulsion](SDWORD x_, SDWORD y_) {
+		return fpathBlockingTile(x_, y_, propulsion) && !laneStructure(x_, y_);
+	};
+	// Driving past needs a side with more room than just this tile has.
+	return !(solid(x - 1, y) && solid(x + 1, y)) && !(solid(x, y - 1) && solid(x, y + 1));
+}
+
 // Returns the closest non-blocking tile to pos, or returns pos if no non-blocking tiles are present within a 2 tile distance.
 static Position findNonblockingPosition(Position pos, PROPULSION_TYPE propulsion, int player = 0, FPATH_MOVETYPE moveType = FMT_BLOCK)
 {
@@ -559,7 +585,10 @@ FPATH_RETVAL fpathDroidRoute(DROID *psDroid, SDWORD tX, SDWORD tY, FPATH_MOVETYP
 	Position endPos = Position(tX, tY, 0);
 	StructureBounds dstStructure = getStructureBounds(worldTile(endPos.xy())->psObject);
 	const auto droidPropulsionType = psDroid->getPropulsionStats()->propulsionType;
-	startPos = findNonblockingPosition(startPos, droidPropulsionType, psDroid->player, moveType);
+	if (!fpathLaneTile(map_coord(startPos.x), map_coord(startPos.y), droidPropulsionType))
+	{
+		startPos = findNonblockingPosition(startPos, droidPropulsionType, psDroid->player, moveType);
+	}
 	if (!dstStructure.valid())  // If there's a structure over the destination, ignore it, otherwise pathfind from somewhere around the obstruction.
 	{
 		endPos   = findNonblockingPosition(endPos, droidPropulsionType, psDroid->player, moveType);
@@ -579,6 +608,15 @@ FPATH_RETVAL fpathDroidRoute(DROID *psDroid, SDWORD tX, SDWORD tY, FPATH_MOVETYP
 	default:
 		acceptNearest = true;
 		break;
+	}
+	if (acceptNearest && fpathLaneTile(map_coord(tX), map_coord(tY), droidPropulsionType))
+	{
+		// Lanes are for driving through. Go to the nearest place beside the defences, instead of trying to drive onto one.
+		dstStructure = StructureBounds();
+		endPos = findNonblockingPosition(endPos, droidPropulsionType, psDroid->player, moveType);
+		// All the way into that tile, since the nearest position is right on the border of the lane.
+		endPos.x = world_coord(map_coord(endPos.x)) + TILE_UNITS / 2;
+		endPos.y = world_coord(map_coord(endPos.y)) + TILE_UNITS / 2;
 	}
 	return fpathRoute(&psDroid->sMove, psDroid->id, startPos.x, startPos.y, endPos.x, endPos.y, psPropStats->propulsionType,
 	                  psDroid->droidType, moveType, psDroid->player, acceptNearest, dstStructure);

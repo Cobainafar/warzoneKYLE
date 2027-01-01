@@ -35,6 +35,8 @@
 #include <array>
 
 void pie_TransColouredTriangle(const std::array<Vector3f, 3> &vrt, PIELIGHT c, const glm::mat4 &modelViewMatrix);
+/** Draw many triangles at once. Unlike above, the alpha of the colour counts. */
+void pie_TransColouredTriangleStrip(const std::vector<Vector3f> &vrt, PIELIGHT c, const glm::mat4 &modelViewMatrix);
 
 void pie_SetViewingWindow(Vector3i *v, PIELIGHT colour);
 void pie_DrawViewingWindow(const glm::mat4 &modelViewProjectionMatrix);

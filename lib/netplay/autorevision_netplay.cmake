@@ -22,15 +22,6 @@ if(NOT DEFINED OUTPUT_FILE OR "${OUTPUT_FILE}" STREQUAL "")
 	message( FATAL_ERROR "Missing required input define: OUTPUT_FILE" )
 endif()
 
-function(VALIDATE_INTEGER var)
-	if (NOT DEFINED ${var} OR ${var} STREQUAL "")
-		message(FATAL_ERROR "Missing required: ${var}")
-	endif()
-	if (NOT ${var} MATCHES "^[0-9]+$")
-		message(FATAL_ERROR "${var} is not a number?: \"${${var}}\"")
-	endif()
-endfunction()
-
 #################################
 
 execute_process(COMMAND ${CMAKE_COMMAND} -E echo "++Get build revision info from: ${CACHEFILE}")
@@ -52,33 +43,17 @@ unset(NETCODE_VERSION_MINOR)
 
 ##################################
 # Calculate the NETCODE version
-# Rules:
-# - tagged (release) builds are versioned as:
-#	- NETCODE_VERSION_MAJOR: 0x4000
-#	- NETCODE_VERSION_MINOR: VCS_TAG_TAG_COUNT
-# - master branch builds are versioned as:
-#	- NETCODE_VERSION_MAJOR: 0x10a0
-#	- NETCODE_VERSION_MINOR: VCS_COMMIT_COUNT
-# - any other builds (other branches, forks, etc)
-#	- NETCODE_VERSION_MAJOR: 0x1000
-#	- NETCODE_VERSION_MINOR: 1
+# Kyle's version:
+# - NETCODE_VERSION_MAJOR: 0x4b594c45 ("KYLE"), so it never matches the official game or other forks
+# - NETCODE_VERSION_MINOR: the first 7 digits of the commit, so only the same build can play together
+#   (two different builds would otherwise connect and then go out of sync)
 
-if(DEFINED VCS_TAG AND NOT "${VCS_TAG}" STREQUAL "")
-	# We're on an exact tag / tagged release
-	VALIDATE_INTEGER(VCS_TAG_TAG_COUNT)
-	set(NETCODE_VERSION_MAJOR "0x4000")
-	set(NETCODE_VERSION_MINOR ${VCS_TAG_TAG_COUNT})
+set(NETCODE_VERSION_MAJOR "0x4b594c45")
+if("${VCS_FULL_HASH}" MATCHES "^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]")
+	set(NETCODE_VERSION_MINOR "0x${CMAKE_MATCH_0}")
 else()
-	if("${VCS_BRANCH}" STREQUAL "master")
-		# master branch build
-		VALIDATE_INTEGER(VCS_COMMIT_COUNT)
-		set(NETCODE_VERSION_MAJOR "0x10a0")
-		set(NETCODE_VERSION_MINOR ${VCS_COMMIT_COUNT})
-	else()
-		# any other builds (other branches, forks, etc)
-		set(NETCODE_VERSION_MAJOR "0x1000")
-		set(NETCODE_VERSION_MINOR 1)
-	endif()
+	message(WARNING "No commit found: multiplayer can't tell this build from others without one")
+	set(NETCODE_VERSION_MINOR 1)
 endif()
 
 ##################################

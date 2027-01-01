@@ -577,6 +577,11 @@ jobs:
         name: warzone2100_${{ steps.settings.outputs.WZ_BUILD_DESC }}_DEBUGSYMBOLS
         path: '${{ github.workspace }}\output\debugsymbols'
         if-no-files-found: 'error'
+    - name: Name the download after its commit
+      run: |
+        # The same short commit that the main menu shows, so that builds can be told apart
+        $shortCommit = "${env:GITHUB_SHA}".Substring(0, 7)
+        echo "KYLE_DOWNLOAD_NAME=warzone2100_kyle-4.7.0_windows_x64_${shortCommit}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
     - name: Check that the built game starts
       timeout-minutes: 5
       working-directory: '${{ github.workspace }}\output'
@@ -591,7 +596,7 @@ jobs:
       uses: actions/upload-artifact@v7
       with:
         # Uploaded unpacked, so that the download only has to be unzipped once
-        name: warzone2100_kyle-4.7.0_windows_x64
+        name: ${{ env.KYLE_DOWNLOAD_NAME }}
         path: '${{ github.workspace }}\output\game'
         include-hidden-files: true
         if-no-files-found: 'error'

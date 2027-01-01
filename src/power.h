@@ -27,6 +27,22 @@
 /** Free power on collection of oildrum. */
 #define OILDRUM_POWER		100
 
+/// What gets power first when there is not enough for everything
+enum class PowerPriority : uint8_t
+{
+	Balanced,    ///< First come, first served
+	Research,
+	Production,
+	Building
+};
+constexpr uint8_t POWER_PRIORITY_COUNT = 4;
+
+PowerPriority getPowerPriority(unsigned player);
+/// Changes synchronised state, so only call this at the same time on all clients.
+void setPowerPriority(unsigned player, PowerPriority priority);
+/// Sends the change to everybody. It takes effect a moment later.
+bool sendPowerPriority(unsigned player, PowerPriority priority);
+
 /** Allocate the space for the playerPower. */
 bool allocPlayerPower();
 
@@ -61,6 +77,10 @@ void setPowerMaxStorage(int player, int max);
 int32_t getPower(unsigned player);
 int64_t getPrecisePower(unsigned player);
 int32_t getPowerMinusQueued(unsigned player);
+/// Power left for a new request, after everything that is paid for before it.
+int32_t getPowerForNewRequest(unsigned player, PowerPriority kind);
+/// True if something waits because another kind comes first (for display).
+bool isPowerKeptForPriority(unsigned player);
 int getQueuedPower(int player);
 
 /// Get amount of power extracted during the whole game

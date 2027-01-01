@@ -405,7 +405,7 @@ bool NETGameIsLocked()
 
 bool NET_getLobbyDisabled()
 {
-	return lobby_disabled;
+	return NET_DIRECT_JOIN_ONLY || lobby_disabled;
 }
 
 const std::string& NET_getLobbyDisabledInfoLinkURL()
@@ -2229,6 +2229,7 @@ static inline bool NETFilterMessageWhileSwappingPlayer(uint8_t sender, uint8_t t
 	case NET_SHARE_GAME_QUEUE:           ///< Message contains a game message, which should be inserted into a queue.
 	case NET_DEBUG_SYNC:                 ///< Synch error messages, so people don't have to use pastebin.
 	case NET_SPECTEXTMSG:                ///< chat between spectators
+	case NET_RESEARCH_GOALS:             ///< Player is telling team members what their research goals are
 	case NET_TEAM_STRATEGY:              ///< Player is sending an updated strategy notice to team members
 		break;
 
@@ -3743,11 +3744,16 @@ static void NETallowJoining()
 		lobbyHostingHandler = NETcreateLobbyHostingHandler();
 
 		// Attempt to create game listing
-		if (lobby_disabled || !lobbyHostingHandler->createGameListing(getMultiStats(realSelectedPlayer).identity, gameDetails, hostJoinOptions, buildHostingConnectionDescriptions()))
+		if (NET_getLobbyDisabled() || !lobbyHostingHandler->createGameListing(getMultiStats(realSelectedPlayer).identity, gameDetails, hostJoinOptions, buildHostingConnectionDescriptions()))
 		{
 			handleLobbyHostingStatusIsKnown(nullopt);
 
-			if (lobby_disabled)
+			if (NET_DIRECT_JOIN_ONLY)
+			{
+				debug(LOG_INFO, "Direct join only: game not listed in the lobby.");
+				addConsoleMessage(_("Your game is not on a public list. Friends join with your IP address."), DEFAULT_JUSTIFY, NOTIFY_MESSAGE);
+			}
+			else if (lobby_disabled)
 			{
 				debug(LOG_INFO, "Multiplayer lobby support unavailable. Please update your client.");
 				ShowLobbyStatusMessage({_("Multiplayer lobby support unavailable. Please update your client.")});
@@ -3855,7 +3861,15 @@ static void NETallowJoining()
 							debug(LOG_NET, "writeAll to tmpSocket[%u] failed with error?: %d", i, writeResult.error().value());
 						}
 						NETlogEntry("Invalid game version", SYNC_FLAG, i);
-						NETaddSessionBanBadIP(tmp_connectState[i].ip);
+						if (major == NETGetMajorVersion())
+						{
+							// A friend with another build of this version: let them retry soon after updating
+							NETaddSessionBanBadIP(tmp_connectState[i].ip, std::chrono::seconds(4));
+						}
+						else
+						{
+							NETaddSessionBanBadIP(tmp_connectState[i].ip);
+						}
 						connectFailed = true;
 					}
 					if ((!connectFailed) && (!NET_HasAnyOpenSlots()))
@@ -4990,6 +5004,7 @@ const char *messageTypeToString(unsigned messageType_)
 	case NET_PLAYER_SWAP_INDEX_ACK:     return "NET_PLAYER_SWAP_INDEX_ACK";
 	case NET_DATA_CHECK2:               return "NET_DATA_CHECK2";
 	case NET_SECURED_NET_MESSAGE:		return "NET_SECURED_NET_MESSAGE";
+	case NET_RESEARCH_GOALS:			return "NET_RESEARCH_GOALS";
 	case NET_TEAM_STRATEGY:				return "NET_TEAM_STRATEGY";
 	case NET_QUICK_CHAT_MSG:			return "NET_QUICK_CHAT_MSG";
 	case NET_HOST_CONFIG:				return "NET_HOST_CONFIG";
@@ -5021,6 +5036,7 @@ const char *messageTypeToString(unsigned messageType_)
 	case GAME_DEBUG_FINISH_RESEARCH:    return "GAME_DEBUG_FINISH_RESEARCH";
 	// End of redundant messages.
 	case GAME_SYNC_OPT_CHANGE:			return "GAME_SYNC_OPT_CHANGE";
+	case GAME_DEFENCE_ORDERS:			return "GAME_DEFENCE_ORDERS";
 	case GAME_MAX_TYPE:                 return "GAME_MAX_TYPE";
 
 	// The following messages are used for playing back replays.

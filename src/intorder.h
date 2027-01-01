@@ -27,6 +27,8 @@
 #define IDORDER_FORM	8000
 #define IDORDER_CLOSE	8001
 
+#include "hci/orderbox.h"
+
 #include <vector>
 
 extern bool OrderUp;
@@ -40,6 +42,9 @@ bool intRefreshOrder();
 
 //new function added to bring up the RMB order form for Factories as well as droids
 void intAddFactoryOrder(STRUCTURE *psStructure);
+
+/// The same orders as in the order form, for all selected units. No rows if none are selected.
+OrderBoxRows intOrderBoxRows();
 
 std::vector<UWORD> intOrderGetButtonImageIDs(SECONDARY_ORDER secondaryOrder);
 

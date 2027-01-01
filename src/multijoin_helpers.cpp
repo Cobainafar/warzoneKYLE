@@ -199,6 +199,13 @@ optional<JoinGameFromConnectionStrOutcome> joinGameFromConnectionStr(const std::
 		return JoinGameFromConnectionStrOutcome::Attempting_IP_Join;
 	}
 
+	if (NET_DIRECT_JOIN_ONLY)
+	{
+		// No lobby game ids: treat anything else as a host name
+		joinGameFromIPOrHostnameConnectionStr(userProvidedConnectionStr, asSpectator);
+		return JoinGameFromConnectionStrOutcome::Attempting_IP_Join;
+	}
+
 	// Otherwise, try treating as a lobby game id
 	startLobbyJoiningAttempt(sPlayer, NETgetLobbyserverAddress(), userProvidedConnectionStr, asSpectator);
 	return JoinGameFromConnectionStrOutcome::Attempting_Lobby_Join;

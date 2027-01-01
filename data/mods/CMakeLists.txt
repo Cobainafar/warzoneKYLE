@@ -90,6 +90,13 @@ function(PACKAGE_ADDON_CAMPAIGN INPUT_PATH OUTPUT_PATH)
 	message(DEBUG "STAGING_INFO_DIRECTORY=${STAGING_INFO_DIRECTORY}")
 
 	file(GLOB_RECURSE _mod_input_files_list LIST_DIRECTORIES true "${INPUT_PATH}/*")
+	# The campaigns are submodules from the official project, so this version's changes to them are kept in new_models:
+	# - drop_<campaign>.txt lists the campaign's copies of old models that would hide the new ones
+	# - <campaign>/ holds files that replace the campaign's own
+	set(_new_models_dir "${CMAKE_CURRENT_SOURCE_DIR}/new_models")
+	set(_new_models_drop_file "${_new_models_dir}/drop_${_input_folder_name}.txt")
+	file(STRINGS "${_new_models_drop_file}" _dropped_files)
+	file(GLOB_RECURSE _replaced_files LIST_DIRECTORIES false "${_new_models_dir}/${_input_folder_name}/*")
 	set(_output_files_list)
 	set(_info_file_names)
 	foreach(input_file IN LISTS _mod_input_files_list)
@@ -97,6 +104,9 @@ function(PACKAGE_ADDON_CAMPAIGN INPUT_PATH OUTPUT_PATH)
 		file(RELATIVE_PATH _input_file_relative "${INPUT_PATH}" "${input_file}")
 		if (_input_file_name MATCHES "^[.]") # ignore files starting with period
 			message(DEBUG "Ignoring mod path: ${_input_file_name}")
+			continue()
+		endif()
+		if ("${_input_file_relative}" IN_LIST _dropped_files)
 			continue()
 		endif()
 		if (IS_DIRECTORY "${input_file}")
@@ -119,9 +129,9 @@ function(PACKAGE_ADDON_CAMPAIGN INPUT_PATH OUTPUT_PATH)
 
 	# Stage the mod files
 	add_custom_command(
-		COMMAND ${CMAKE_COMMAND} -DCACHEFILE=${wz2100_autorevision_cache_file} -DPROJECT_ROOT=${PROJECT_SOURCE_DIR} -DINPUT_PATH=${INPUT_PATH} -DSTAGING_FILES_DIRECTORY=${STAGING_FILES_DIRECTORY} -DSTAGING_INFO_DIRECTORY=${STAGING_INFO_DIRECTORY} -P ${CMAKE_CURRENT_SOURCE_DIR}/stage_modfiles.cmake
+		COMMAND ${CMAKE_COMMAND} -DCACHEFILE=${wz2100_autorevision_cache_file} -DPROJECT_ROOT=${PROJECT_SOURCE_DIR} -DINPUT_PATH=${INPUT_PATH} -DSTAGING_FILES_DIRECTORY=${STAGING_FILES_DIRECTORY} -DSTAGING_INFO_DIRECTORY=${STAGING_INFO_DIRECTORY} -DDROP_FILE=${_new_models_drop_file} -DREPLACE_PATH=${_new_models_dir}/${_input_folder_name} -P ${CMAKE_CURRENT_SOURCE_DIR}/stage_modfiles.cmake
 		WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-		DEPENDS ${_mod_input_files_list} "${wz2100_autorevision_cache_file}" "${CMAKE_CURRENT_SOURCE_DIR}/stage_modfiles.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/autorevision_modinfo.cmake"
+		DEPENDS ${_mod_input_files_list} "${_new_models_drop_file}" ${_replaced_files} "${wz2100_autorevision_cache_file}" "${CMAKE_CURRENT_SOURCE_DIR}/stage_modfiles.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/autorevision_modinfo.cmake"
 		OUTPUT ${_output_files_list}
 		VERBATIM
 	)

@@ -479,7 +479,8 @@ static PROJECTILE* proj_SendProjectileAngledInternal(WEAPON* psWeap, SIMPLE_OBJE
 
 	// Must set ->psDest and ->expectedDamageCaused before first call to setProjectileDestination().
 	proj.psDest = nullptr;
-	proj.expectedDamageCaused = objGuessFutureDamage(psStats, player, psTarget);
+	// Others should keep shooting at the target of a Las-Sat, since it can get away before the strike.
+	proj.expectedDamageCaused = bMultiPlayer && psStats->weaponSubClass == WSC_LAS_SAT ? 0 : objGuessFutureDamage(psStats, player, psTarget);
 	setProjectileDestination(&proj, psTarget);  // Updates expected damage of proj.psDest, using proj.expectedDamageCaused.
 
 	/*
@@ -740,11 +741,14 @@ static int32_t collisionXYZ(Vector3i v1, Vector3i v2, ObjectShape shape, int32_t
 	return -1;
 }
 
+bool proj_IsWaitingLasSat(const PROJECTILE *psProj)
+{
+	return bMultiPlayer && psProj->state == PROJ_INFLIGHT && psProj->psWStats->weaponSubClass == WSC_LAS_SAT
+	       && gameTime - psProj->born < LAS_SAT_DELAY * GAME_TICKS_PER_SEC;
+}
+
 static PROJECTILE* proj_InFlightFunc(PROJECTILE *psProj)
 {
-	/* we want a delay between Las-Sats firing and actually hitting in multiPlayer
-	magic number but that's how long the audio countdown message lasts! */
-	const unsigned int LAS_SAT_DELAY = 4;
 	BASE_OBJECT *closestCollisionObject = nullptr;
 	Spacetime closestCollisionSpacetime;
 
@@ -758,10 +762,8 @@ static PROJECTILE* proj_InFlightFunc(PROJECTILE *psProj)
 	WEAPON_STATS *psStats = psProj->psWStats;
 	ASSERT_OR_RETURN(nullptr, psStats != nullptr, "Invalid weapon stats pointer");
 
-	/* we want a delay between Las-Sats firing and actually hitting in multiPlayer
-	magic number but that's how long the audio countdown message lasts! */
-	if (bMultiPlayer && psStats->weaponSubClass == WSC_LAS_SAT &&
-	    (unsigned)timeSoFar < LAS_SAT_DELAY * GAME_TICKS_PER_SEC)
+	// The players get a warning when a Las-Sat is fired in multiPlayer, and some time to move away.
+	if (proj_IsWaitingLasSat(psProj))
 	{
 		return nullptr;
 	}
@@ -960,9 +962,10 @@ static PROJECTILE* proj_InFlightFunc(PROJECTILE *psProj)
 		return spawnedProjectile;
 	}
 
-	if (currentDistance * 100 >= proj_GetLongRange(*psStats, psProj->player) * psStats->distanceExtensionFactor)
+	if (currentDistance * 100 >= proj_GetLongRange(*psStats, psProj->player) * psStats->distanceExtensionFactor
+	    || (bMultiPlayer && psStats->weaponSubClass == WSC_LAS_SAT))
 	{
-		// We've travelled our maximum range.
+		// We've travelled our maximum range. Or it's a Las-Sat, which strikes where it was aimed, even if nothing is left there.
 		psProj->state = PROJ_IMPACT;
 		setProjectileDestination(psProj, nullptr); /* miss registered if NULL target */
 		return nullptr;

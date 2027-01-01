@@ -47,6 +47,7 @@
 #include "clparse.h"
 #include "data.h"
 #include "power.h"
+#include "defenceorders.h"
 #include "cmddroid.h"								//  for commanddroidupdatekills
 #include "wrappers.h"								// for game over
 #include "component.h"
@@ -75,6 +76,7 @@
 #include "multijoin.h"								// player management stuff.
 #include "multirecv.h"								// incoming messages stuff
 #include "multistat.h"
+#include "autoresearch.h"
 #include "multigifts.h"								// gifts and alliances.
 #include "multiint.h"
 #include "cheat.h"
@@ -1505,6 +1507,9 @@ bool recvMessage()
 			case NET_TEAM_STRATEGY:
 				recvStrategyPlanUpdate(queue);
 				break;
+			case NET_RESEARCH_GOALS:
+				AutoResearch::receiveTeamGoals(queue);
+				break;
 			case NET_QUICK_CHAT_MSG:
 				recvQuickChat(queue);
 				break;
@@ -1546,6 +1551,9 @@ bool recvMessage()
 				break;
 			case GAME_SYNC_OPT_CHANGE:
 				recvSyncOptChange(queue);
+				break;
+			case GAME_DEFENCE_ORDERS:
+				recvDefenceOrders(queue);
 				break;
 			case REPLAY_ENDED:
 				if (!NETisReplay())

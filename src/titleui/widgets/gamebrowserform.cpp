@@ -1011,7 +1011,7 @@ void ConnectToForm::initialize(const OnSubmitFunc& _onSubmitFunc)
 	inputBox->setGeometry(horizontalPadding, 0, 280, minInputBoxHeight);
 	inputBox->pBoxDisplay = displayConnectToEditBox;
 	inputBox->setMaxStringSize(maxConnectToInputLength);
-	inputBox->setPlaceholder(_("GameID or IP:port"));
+	inputBox->setPlaceholder((NET_DIRECT_JOIN_ONLY) ? _("IP address") : _("GameID or IP:port"));
 	inputBox->setPlaceholderTextColor(WZCOL_TEXT_MEDIUM);
 
 	inputBox->setOnPasteTransformFunc([](const WzString& pastedString) -> WzString {
@@ -1339,6 +1339,12 @@ private:
 	const int connectToFormHorizontalPadding = 15;
 };
 
+static const char* lobbyDisabledMessage()
+{
+	return (NET_DIRECT_JOIN_ONLY) ? _("To join a friend, type their IP address above and press Join.")
+		: _("There appears to be a game update available!");
+}
+
 void LobbyBrowser::triggerRefresh()
 {
 	triggerAsyncGameListFetch();
@@ -1350,7 +1356,7 @@ void LobbyBrowser::triggerAsyncGameListFetch()
 
 	if (NET_getLobbyDisabled())
 	{
-		lobbyStatusOverlayWidg->setString(_("There appears to be a game update available!"));
+		lobbyStatusOverlayWidg->setString(lobbyDisabledMessage());
 		recalcLobbyStatusOverlayLayout();
 		lobbyStatusOverlayWidg->show();
 		return;
@@ -1607,7 +1613,11 @@ void LobbyBrowser::populateTableFromGameList(bool force)
 			lobbyStatusOverlayWidg->setString(statusStr);
 		}
 
-		if (NET_getLobbyDisabled() || getVersionCheckNewVersionAvailable().value_or(false) || foundGreaterVersion)
+		if (NET_getLobbyDisabled())
+		{
+			lobbyStatusOverlayWidg->setString(lobbyDisabledMessage());
+		}
+		else if (getVersionCheckNewVersionAvailable().value_or(false) || foundGreaterVersion)
 		{
 			lobbyStatusOverlayWidg->setString(_("There appears to be a game update available!"));
 		}
@@ -1788,11 +1798,20 @@ void LobbyBrowser::initialize(const std::function<void()>& onBackButtonFunc)
 	}
 	else
 	{
-		lobbyStatusOverlayWidg->setString(_("There appears to be a game update available!"));
+		lobbyStatusOverlayWidg->setString(lobbyDisabledMessage());
 		lobbyStatusOverlayWidg->show();
 		recalcLobbyStatusOverlayLayout();
 
-		displayLobbyDisabledNotification();
+		if (NET_DIRECT_JOIN_ONLY)
+		{
+			// There is no list to filter or refresh
+			filtersButton->hide();
+			refreshButton->hide();
+		}
+		else
+		{
+			displayLobbyDisabledNotification();
+		}
 	}
 }
 

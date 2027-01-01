@@ -134,6 +134,8 @@ bool isBlueprintTooClose(STRUCTURE_STATS const *stats1, Vector2i pos1, uint16_t 
 bool validLocation(BASE_STATS *psStats, Vector2i pos, uint16_t direction, unsigned player, bool bCheckBuildQueue);
 
 bool isWall(STRUCTURE_TYPE type);                                    ///< Structure is a wall. Not completely sure it handles all cases.
+STRUCTURE *defenceToSwap(const STRUCTURE_STATS *stats, Vector2i pos, uint16_t direction, unsigned player);  ///< The player's finished defence that would be replaced by building this one on top of it, if any.
+bool canAffordSwap(const STRUCTURE_STATS *stats, const STRUCTURE *replaced);  ///< Counting what is paid back for the old one
 bool isBuildableOnWalls(STRUCTURE_TYPE type);                        ///< Structure can be built on walls. Not completely sure it handles all cases.
 
 void alignStructure(STRUCTURE *psBuilding);

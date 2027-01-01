@@ -29,6 +29,7 @@
 #include "action.h"
 #include "cmddroid.h"
 #include "combat.h"
+#include "defenceorders.h"
 #include "droid.h"
 #include "group.h"
 #include "mapgrid.h"
@@ -165,12 +166,13 @@ bool aiShutdown()
 	return true;
 }
 
-/** Search the global list of sensors for a possible target for psObj. */
-static BASE_OBJECT *aiSearchSensorTargets(BASE_OBJECT *psObj, int weapon_slot, WEAPON_STATS *psWStats, TARGET_ORIGIN *targetOrigin)
+/** Search the global list of sensors for a possible target for psObj. If psAll is given, it gets all possible targets. */
+static BASE_OBJECT *aiSearchSensorTargets(BASE_OBJECT *psObj, int weapon_slot, WEAPON_STATS *psWStats, TARGET_ORIGIN *targetOrigin, std::vector<BASE_OBJECT *> *psAll = nullptr)
 {
 	int		longRange = proj_GetLongRange(*psWStats, psObj->player);
 	int		tarDist = longRange * longRange;
 	bool		foundCB = false;
+	bool		foundOrdered = false;
 	int		minDist = proj_GetMinRange(*psWStats, psObj->player) * proj_GetMinRange(*psWStats, psObj->player);
 	BASE_OBJECT	*psTarget = nullptr;
 
@@ -183,6 +185,7 @@ static BASE_OBJECT *aiSearchSensorTargets(BASE_OBJECT *psObj, int weapon_slot, W
 	{
 		BASE_OBJECT	*psTemp = nullptr;
 		bool		isCB = false;
+		bool		isOrdered = false;  // The player told the sensor tower to watch it.
 		//bool		isRD = false;
 
 		if (!aiCheckAlliances(psSensor->player, psObj->player))
@@ -229,6 +232,7 @@ static BASE_OBJECT *aiSearchSensorTargets(BASE_OBJECT *psObj, int weapon_slot, W
 			}
 			psTemp = psCStruct->psTarget[0];
 			isCB = structCBSensor(psCStruct);
+			isOrdered = psTemp != nullptr && defenceOrderedTarget(psCStruct) == psTemp;
 			//isRD = objRadarDetector((BASE_OBJECT *)psCStruct);
 		}
 		if (!psTemp || psTemp->died || aiObjectIsProbablyDoomed(psTemp, false) || !validTarget(psObj, psTemp, 0) || aiCheckAlliances(psTemp->player, psObj->player))
@@ -236,13 +240,20 @@ static BASE_OBJECT *aiSearchSensorTargets(BASE_OBJECT *psObj, int weapon_slot, W
 			continue;
 		}
 		int distSq = objPosDiffSq(psTemp->pos, psObj->pos);
-		// Need to be in range, prefer closer targets or CB targets
-		if ((isCB > foundCB || (isCB == foundCB && distSq < tarDist)) && distSq > minDist)
+		if (psAll != nullptr && distSq > minDist && aiObjHasRange(psObj, psTemp, weapon_slot) && visibleObject(psSensor, psTemp, false))
+		{
+			psAll->push_back(psTemp);
+		}
+		// Need to be in range, prefer closer targets or CB targets, and above all what the player told a sensor tower to watch
+		const bool better = isOrdered != foundOrdered ? isOrdered : isCB > foundCB || (isCB == foundCB && distSq < tarDist);
+		if (better && distSq > minDist)
 		{
 			if (aiObjHasRange(psObj, psTemp, weapon_slot) && visibleObject(psSensor, psTemp, false))
 			{
 				tarDist = distSq;
 				psTarget = psTemp;
+				foundOrdered = isOrdered;
+				foundCB = false;
 				if (targetOrigin)
 				{
 					*targetOrigin = ORIGIN_SENSOR;
@@ -847,7 +858,7 @@ void aiObjectAddExpectedDamage(BASE_OBJECT *psObject, SDWORD damage, bool isDire
 }
 
 // see if an object is a wall
-static bool aiObjIsWall(BASE_OBJECT *psObj)
+bool aiObjIsWall(BASE_OBJECT const *psObj)
 {
 	if (psObj == nullptr)
 	{
@@ -858,14 +869,79 @@ static bool aiObjIsWall(BASE_OBJECT *psObj)
 		return false;
 	}
 
-	if (((STRUCTURE *)psObj)->pStructureType &&
-	    ((STRUCTURE *)psObj)->pStructureType->type != REF_WALL &&
-	    ((STRUCTURE *)psObj)->pStructureType->type != REF_WALLCORNER)
+	if (((STRUCTURE const *)psObj)->pStructureType &&
+	    ((STRUCTURE const *)psObj)->pStructureType->type != REF_WALL &&
+	    ((STRUCTURE const *)psObj)->pStructureType->type != REF_WALLCORNER)
 	{
 		return false;
 	}
 
 	return true;
+}
+
+
+/// Can the structure fire at it now?
+static bool aiStructCanAttack(STRUCTURE *psStruct, BASE_OBJECT *psTarget, int weapon_slot)
+{
+	return psTarget->type != OBJ_FEATURE && !psTarget->died
+	       && !aiCheckAlliances(psTarget->player, psStruct->player)
+	       && validTarget(psStruct, psTarget, weapon_slot) && psTarget->visible[psStruct->player] == UBYTE_MAX
+	       && aiStructHasRange(psStruct, psTarget, weapon_slot);
+}
+
+/// What the player's orders for this structure choose, or nullptr if they don't decide it.
+static BASE_OBJECT *aiChooseOrderedTarget(STRUCTURE *psStruct, int weapon_slot, WEAPON_STATS *psWStats, TARGET_ORIGIN *targetOrigin)
+{
+	const bool direct = proj_Direct(psWStats);
+	BASE_OBJECT *psOrdered = defenceOrderedTarget(psStruct);
+	if (psOrdered != nullptr && aiStructCanAttack(psStruct, psOrdered, weapon_slot)
+	    && (direct || objPosDiffSq(psOrdered->pos, psStruct->pos) > proj_GetMinRange(*psWStats, psStruct->player) * proj_GetMinRange(*psWStats, psStruct->player)))
+	{
+		*targetOrigin = direct ? ORIGIN_VISUAL : ORIGIN_SENSOR;
+		return psOrdered;
+	}
+	if (!psStruct->defenceOrders.hasChoice())
+	{
+		return nullptr;
+	}
+
+	static std::vector<BASE_OBJECT *> candidates;  // static to avoid allocations.
+	candidates.clear();
+	int range = proj_GetLongRange(*psWStats, psStruct->player);
+	if (!direct)
+	{
+		// As without orders, they fire at what sensors watch, and otherwise only as far as they see.
+		aiSearchSensorTargets(psStruct, weapon_slot, psWStats, nullptr, &candidates);
+		range = std::min(range, objSensorRange(psStruct));
+	}
+	static GridList gridList;  // static to avoid allocations.
+	gridList = gridStartIterate(psStruct->pos.x, psStruct->pos.y, range);
+	for (BASE_OBJECT *psCurr : gridList)
+	{
+		if (aiStructCanAttack(psStruct, psCurr, weapon_slot))
+		{
+			candidates.push_back(psCurr);
+		}
+	}
+	BASE_OBJECT *psTarget = pickByDefenceOrders(psStruct, candidates, psStruct->psTarget[weapon_slot], direct);
+	if (psTarget == nullptr)
+	{
+		// Only the kind of unit was chosen, so pick among those in the usual way.
+		int bestWeight = -1, bestDist = INT32_MAX;
+		for (BASE_OBJECT *psCurr : candidates)
+		{
+			const int weight = targetAttackWeightIfGreaterThan(bestWeight - 1, psCurr, psStruct, weapon_slot);
+			const int dist = objPosDiffSq(psCurr->pos, psStruct->pos);
+			if (weight > bestWeight || (weight == bestWeight && dist < bestDist))
+			{
+				psTarget = psCurr;
+				bestWeight = weight;
+				bestDist = dist;
+			}
+		}
+	}
+	*targetOrigin = direct ? ORIGIN_VISUAL : ORIGIN_SENSOR;
+	return psTarget;
 }
 
 
@@ -920,10 +996,12 @@ bool aiChooseTarget(BASE_OBJECT *psObj, BASE_OBJECT **ppsTarget, int weapon_slot
 		WEAPON_STATS *psWStats = ((const STRUCTURE*)psObj)->getWeaponStats(weapon_slot);
 		int longRange = proj_GetLongRange(*psWStats, psObj->player);
 
+		// the player's orders for this structure come first
+		psTarget = aiChooseOrderedTarget((STRUCTURE *)psObj, weapon_slot, psWStats, &tmpOrigin);
+
 		// see if there is a target from the command droids
-		psTarget = nullptr;
 		psCommander = cmdDroidGetDesignator(psObj->player);
-		if (!proj_Direct(psWStats) && (psCommander != nullptr) &&
+		if (psTarget == nullptr && !proj_Direct(psWStats) && (psCommander != nullptr) &&
 		    aiStructHasRange((STRUCTURE *)psObj, (BASE_OBJECT *)psCommander, weapon_slot))
 		{
 			// there is a commander that can fire designate for this structure
@@ -1054,6 +1132,17 @@ bool aiChooseSensorTarget(BASE_OBJECT *psObj, BASE_OBJECT **ppsTarget)
 	{
 		BASE_OBJECT    *psTemp = nullptr;
 		unsigned tarDist = UINT32_MAX;
+		STRUCTURE *psStruct = (STRUCTURE *)psObj;
+		const bool followsChoices = psStruct->defenceOrders.hasChoice() && !radarDetector;
+		static std::vector<BASE_OBJECT *> candidates;  // static to avoid allocations.
+		candidates.clear();
+
+		BASE_OBJECT *psOrdered = radarDetector ? nullptr : defenceOrderedTarget(psStruct);
+		if (psOrdered != nullptr && psOrdered->visible[psObj->player] == UBYTE_MAX && objPosDiffSq(psOrdered->pos, psObj->pos) < (int)radSquared)
+		{
+			*ppsTarget = psOrdered;
+			return true;
+		}
 
 		static GridList gridList;  // static to avoid allocations.
 		gridList = gridStartIterate(psObj->pos.x, psObj->pos.y, objSensorRange(psObj));
@@ -1074,12 +1163,28 @@ bool aiChooseSensorTarget(BASE_OBJECT *psObj, BASE_OBJECT **ppsTarget)
 					const int ydiff = psCurr->pos.y - psObj->pos.y;
 					const unsigned int distSq = xdiff * xdiff + ydiff * ydiff;
 
+					if (distSq < radSquared && psCurr->visible[psObj->player] == UBYTE_MAX && followsChoices)
+					{
+						candidates.push_back(psCurr);
+					}
 					if (distSq < radSquared && psCurr->visible[psObj->player] == UBYTE_MAX && distSq < tarDist)
 					{
 						psTemp = psCurr;
 						tarDist = distSq;
 					}
 				}
+			}
+		}
+
+		if (followsChoices && !candidates.empty())
+		{
+			psTemp = pickByDefenceOrders(psStruct, candidates, psStruct->psTarget[0], false);
+			if (psTemp == nullptr)
+			{
+				// Only the kind of unit was chosen, so take the nearest of those.
+				psTemp = *std::min_element(candidates.begin(), candidates.end(), [psObj](const BASE_OBJECT *a, const BASE_OBJECT *b) {
+					return std::make_pair(objPosDiffSq(a->pos, psObj->pos), a->id) < std::make_pair(objPosDiffSq(b->pos, psObj->pos), b->id);
+				});
 			}
 		}
 

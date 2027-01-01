@@ -107,6 +107,65 @@ struct BumpData {
 	float gloss;
 };
 
+// Steep ground: pictures laid flat from above stretch down walls, so steep parts take them from the side instead.
+// x: share seen from above, y: walls facing x, z: walls facing z
+vec3 getWallWeights(vec3 n) {
+	vec2 side = smoothstep(vec2(0.42f), vec2(0.68f), abs(n.xz));
+	float total = side.x + side.y;
+	side /= max(total, 1.f);
+	return vec3(1.f - min(total, 1.f), side);
+}
+
+// soft streaks and stains running down walls
+float wallHash(vec2 p) { return fract(sin(dot(p, vec2(127.1f, 311.7f))) * 43758.5453f); }
+float wallNoise(vec2 p) {
+	vec2 i = floor(p), f = fract(p);
+	f = f * f * (3.f - 2.f * f);
+	return mix(mix(wallHash(i), wallHash(i + vec2(1.f, 0.f)), f.x), mix(wallHash(i + vec2(0.f, 1.f)), wallHash(i + vec2(1.f, 1.f)), f.x), f.y);
+}
+float wallStain(vec2 p) { // p: along the wall, down the wall, in world units (one tile = 128)
+	float streak = wallNoise(vec2(p.x / 9.f, p.y / 150.f)) * 0.6f + wallNoise(vec2(p.x / 23.f + 7.f, p.y / 260.f)) * 0.4f;
+	float patchy = wallNoise(p / 90.f + 3.f);
+	return 1.f - 0.30f * smoothstep(0.40f, 0.85f, streak * 0.75f + patchy * 0.35f);
+}
+
+vec3 groundPicNormal(vec3 uv, vec2 dx, vec2 dy) {
+	vec3 N = textureGrad(groundNormal, uv, dx, dy).xyz;
+	return mix(normalize(N * 2.f - 1.f), vec3(0.f,0.f,1.f), vec3(float(N == vec3(0.f,0.f,0.f))));
+}
+
+void getGroundWallBM(int i, vec3 wall, vec3 n, inout BumpData res) {
+	uint groundNo = fgrounds[i];
+	float w = fgroundWeights[i];
+	float scale = groundScale[groundNo/4u][groundNo%4u];
+	float bias = exp2(WZ_MIP_LOAD_BIAS);
+	vec3 pdx = dFdx(posModelSpace) * scale * bias, pdy = dFdy(posModelSpace) * scale * bias;
+	vec3 p = posModelSpace * scale;
+	if (wall.x > 0.f) {
+		vec3 uv = vec3(-p.z, p.x, groundNo);
+		vec2 dx = vec2(-pdx.z, pdx.x), dy = vec2(-pdy.z, pdy.x);
+		res.color += textureGrad(groundTex, uv, dx, dy) * w * wall.x;
+		res.N += groundPicNormal(uv, dx, dy) * w * wall.x;
+		res.gloss += textureGrad(groundSpecular, uv, dx, dy).r * w * wall.x;
+	}
+	if (wall.y > 0.f) { // facing x: along is -z, down is -y
+		vec3 uv = vec3(-p.z, -p.y, groundNo);
+		vec2 dx = vec2(-pdx.z, -pdx.y), dy = vec2(-pdy.z, -pdy.y);
+		vec3 N = groundPicNormal(uv, dx, dy);
+		res.color += textureGrad(groundTex, uv, dx, dy) * w * wall.y;
+		res.N += vec3(N.x, N.y * sign(n.x), N.z) * w * wall.y;
+		res.gloss += textureGrad(groundSpecular, uv, dx, dy).r * w * wall.y;
+	}
+	if (wall.z > 0.f) { // facing z: along is x, down is -y
+		vec3 uv = vec3(p.x, -p.y, groundNo);
+		vec2 dx = vec2(pdx.x, -pdx.y), dy = vec2(pdy.x, -pdy.y);
+		vec3 N = groundPicNormal(uv, dx, dy);
+		res.color += textureGrad(groundTex, uv, dx, dy) * w * wall.z;
+		res.N += vec3(N.y * sign(n.z), -N.x, N.z) * w * wall.z;
+		res.gloss += textureGrad(groundSpecular, uv, dx, dy).r * w * wall.z;
+	}
+}
+
 void getGroundBM(int i, inout BumpData res) {
 	vec3 uv = getGroundUv(i);
 	float w = fgroundWeights[i];
@@ -169,10 +228,25 @@ vec4 main_bumpMapping() {
 	bump.color = vec4(0.f);
 	bump.N = vec3(0.f);
 	bump.gloss = 0.f;
-	getGroundBM(0, bump);
-	getGroundBM(1, bump);
-	getGroundBM(2, bump);
-	getGroundBM(3, bump);
+	vec3 n = normalize(cross(dFdx(posModelSpace), dFdy(posModelSpace))); // true direction of this face, so flat ground beside an edge stays flat
+	n *= (n.y < 0.f) ? -1.f : 1.f;
+	vec3 wall = getWallWeights(n);
+	if (wall.x < 1.f) {
+		getGroundWallBM(0, wall, n, bump);
+		getGroundWallBM(1, wall, n, bump);
+		getGroundWallBM(2, wall, n, bump);
+		getGroundWallBM(3, wall, n, bump);
+		// stains fade in with the smoothed slope, so they have no hard ends
+		vec3 soft = getWallWeights(normalize(vec3(ModelTangentMatrix[0][2], ModelTangentMatrix[1][2], ModelTangentMatrix[2][2])));
+		float stain = soft.x + soft.y * wallStain(vec2(posModelSpace.z, posModelSpace.y)) + soft.z * wallStain(vec2(posModelSpace.x + 500.f, posModelSpace.y));
+		bump.color.rgb *= stain;
+		bump.gloss *= stain;
+	} else {
+		getGroundBM(0, bump);
+		getGroundBM(1, bump);
+		getGroundBM(2, bump);
+		getGroundBM(3, bump);
+	}
 
 	if (tile >= 0) {
 		vec3 uv = vec3(uvDecal, tile);

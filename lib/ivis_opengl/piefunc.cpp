@@ -134,6 +134,21 @@ void pie_TransColouredTriangle(const std::array<Vector3f, 3> &vrt, PIELIGHT c, c
 	gfx_api::context::get().disable_all_vertex_buffers();
 }
 
+void pie_TransColouredTriangleStrip(const std::vector<Vector3f> &vrt, PIELIGHT c, const glm::mat4 &modelViewMatrix)
+{
+	if (vrt.size() < 3)
+	{
+		return;
+	}
+	const glm::vec4 color(c.byte.r / 255.f, c.byte.g / 255.f, c.byte.b / 255.f, c.byte.a / 255.f);
+
+	gfx_api::TransColouredTrianglePSO::get().bind();
+	gfx_api::TransColouredTrianglePSO::get().bind_constants({ pie_UIPerspectiveGet() * modelViewMatrix, glm::vec2(0), glm::vec2(0), color });
+	gfx_api::context::get().bind_streamed_vertex_buffers(vrt.data(), vrt.size() * sizeof(Vector3f));
+	gfx_api::TransColouredTrianglePSO::get().draw(static_cast<unsigned>(vrt.size()), 0);
+	gfx_api::context::get().disable_all_vertex_buffers();
+}
+
 void pie_Skybox_Init()
 {
 	float narrowingOfTop = 0.15f;

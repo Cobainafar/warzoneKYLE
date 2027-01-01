@@ -98,6 +98,7 @@ void kf_ChooseOptions();
 void kf_ChooseCommand();
 void kf_ChooseManufacture();
 void kf_ChooseResearch();
+void kf_ToggleTechTree();
 void kf_ChooseBuild();
 void kf_ChooseDesign();
 void kf_ChooseIntelligence();
@@ -158,6 +159,8 @@ void kf_FaceSouth();
 void kf_FaceEast();
 void kf_FaceWest();
 void kf_ToggleRadarJump();
+void kf_ToggleSensorLine();
+void kf_ToggleRangeLine();
 void kf_MovePause();
 
 void kf_SpeedUp();

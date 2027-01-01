@@ -34,6 +34,7 @@
 #include "profiling.h"
 
 #include "action.h"
+#include "defenceorders.h"
 #include "display.h"
 #include "droid.h"
 #include "fpath.h"
@@ -984,6 +985,14 @@ void processMouseClickInput()
 		{
 			wzSetCursor(CURSOR_SELECT); // Special casing for LasSat or own unit
 		}
+		else if ((item == MT_ENEMYDROID || item == MT_ENEMYSTR) && !selectedDefences().empty())
+		{
+			wzSetCursor(CURSOR_ATTACK);
+		}
+		else if (ObjUnderMouse && ObjUnderMouse->player == selectedPlayer && ObjUnderMouse->type == OBJ_STRUCTURE && canOrderDefence((STRUCTURE *)ObjUnderMouse))
+		{
+			wzSetCursor(CURSOR_SELECT);
+		}
 	}
 }
 
@@ -1368,6 +1377,73 @@ static FLAG_POSITION flagPos;
 static int flagStructId;
 static bool flagReposVarsValid;
 static bool flagReposFinished;
+static uint8_t flagSharedTypes = DELIVER_NONE;
+
+static bool isSharedDelivery(const FLAG_POSITION *psFlag, uint8_t types)
+{
+	if (psFlag->type != POS_DELIVERY)
+	{
+		return false;
+	}
+	switch (psFlag->factoryType)
+	{
+	case FACTORY_FLAG: return (types & DELIVER_VEHICLES) != 0;
+	case CYBORG_FLAG: return (types & DELIVER_CYBORGS) != 0;
+	case VTOL_FLAG: return (types & DELIVER_VTOLS) != 0;
+	default: return false;
+	}
+}
+
+size_t countDeliveryFactories(uint8_t types)
+{
+	if (selectedPlayer >= MAX_PLAYERS)
+	{
+		return 0;
+	}
+	const auto &flags = apsFlagPosLists[selectedPlayer];
+	return std::count_if(flags.begin(), flags.end(), [types](const FLAG_POSITION *psFlag) { return isSharedDelivery(psFlag, types); });
+}
+
+uint8_t sharedDeliveryRepos()
+{
+	return flagReposVarsValid ? flagSharedTypes : static_cast<uint8_t>(DELIVER_NONE);
+}
+
+void startSharedDeliveryPosition(uint8_t types)
+{
+	ASSERT_OR_RETURN(, selectedPlayer < MAX_PLAYERS, "Invalid player (selectedPlayer: %" PRIu32 ")", selectedPlayer);
+	if (tryingToGetLocation())
+	{
+		return;
+	}
+	for (FLAG_POSITION *psFlag : apsFlagPosLists[selectedPlayer])
+	{
+		if (isSharedDelivery(psFlag, types) && findDeliveryFactory(psFlag) != nullptr)
+		{
+			startDeliveryPosition(psFlag);
+			flagSharedTypes = types;
+			return;
+		}
+	}
+}
+
+/// Every factory in the group delivers to the chosen place, instead of just the one.
+static void finishSharedDelivery()
+{
+	unsigned moved = 0;
+	for (FLAG_POSITION *psFlag : apsFlagPosLists[selectedPlayer])
+	{
+		STRUCTURE *psFactory = isSharedDelivery(psFlag, flagSharedTypes) ? findDeliveryFactory(psFlag) : nullptr;
+		if (psFactory == nullptr)
+		{
+			continue;
+		}
+		assignFactoryCommandDroid(psFactory, nullptr);  // Or else its units would still go to the commander
+		setAssemblyPoint(psFlag, flagPos.coords.x, flagPos.coords.y, selectedPlayer, true);
+		++moved;
+	}
+	addConsoleMessage(astringf(_("Waypoint set for %u factories."), moved).c_str(), DEFAULT_JUSTIFY, SYSTEM_MESSAGE);
+}
 
 void startDeliveryPosition(FLAG_POSITION *psFlag)
 {
@@ -1399,6 +1475,7 @@ void startDeliveryPosition(FLAG_POSITION *psFlag)
 	}
 	flagReposVarsValid = true;
 	flagReposFinished = false;
+	flagSharedTypes = DELIVER_NONE;
 
 	triggerEvent(TRIGGER_DELIVERY_POINT_MOVING, psStruct);
 }
@@ -1415,7 +1492,11 @@ void finishDeliveryPosition()
 	{
 		flagReposVarsValid = false;
 		psStruct = IdToStruct(flagStructId, selectedPlayer);
-		if (psStruct)
+		if (flagSharedTypes != DELIVER_NONE)
+		{
+			finishSharedDelivery();
+		}
+		else if (psStruct)
 		{
 			if (psStruct->isFactory() && psStruct->pFunctionality
 				&& psStruct->pFunctionality->factory.psAssemblyPoint)
@@ -1462,7 +1543,7 @@ bool deliveryReposValid()
 	for (const auto& psFlag : apsFlagPosLists[selectedPlayer])
 	{
 		Vector2i flagTile = map_coord(psFlag->coords.xy());
-		if (flagTile == map)
+		if (flagTile == map && !isSharedDelivery(psFlag, flagSharedTypes))
 		{
 			return false;
 		}
@@ -1662,6 +1743,7 @@ static void dealWithLMBDroid(DROID *psDroid, SELECTION_TYPE selection)
 		{
 			orderStructureObj(selectedPlayer, (BASE_OBJECT *)psDroid);
 		}
+		orderSelectedDefences(psDroid);
 
 		FeedbackOrderGiven();
 		return;
@@ -1824,6 +1906,7 @@ static void dealWithLMBStructure(STRUCTURE *psStructure, SELECTION_TYPE selectio
 		{
 			orderStructureObj(selectedPlayer, (BASE_OBJECT *)psStructure);
 		}
+		orderSelectedDefences(psStructure);
 		FeedbackOrderGiven();
 		return;
 	}
@@ -1839,6 +1922,13 @@ static void dealWithLMBStructure(STRUCTURE *psStructure, SELECTION_TYPE selectio
 	if (selectedPlayer >= MAX_PLAYERS)
 	{
 		return; // do not proceed
+	}
+
+	if (ownStruct && selection == SC_INVALID && !specialOrderKeyDown() && canOrderDefence(psStructure))
+	{
+		selectDefence(psStructure, ctrlShiftDown());
+		FeedbackOrderGiven();
+		return;
 	}
 
 	/* Got to be built. Also, you can't 'select' derricks */
@@ -2153,6 +2243,10 @@ static void dealWithLMBDClick()
 					           map_coord(psStructure->pFunctionality->repairFacility.psDeliveryPoint->coords.y),
 					           true);
 				}
+				else if (canOrderDefence(psStructure) && !anyDroidSelected(selectedPlayer))
+				{
+					selectDefencesLike(psStructure);
+				}
 			}
 		}
 	}
@@ -2282,6 +2376,14 @@ static void dealWithRMB()
 					else
 					{
 						intDemolishCancel();
+					}
+				}
+				else if (canOrderDefence(psStructure) && (ctrlShiftDown() || !psStructure->selected || selectedDefences().size() > 1))
+				{
+					selectDefence(psStructure, ctrlShiftDown());
+					if (bRightClickOrders)
+					{
+						printStructureInfo(psStructure);
 					}
 				}
 				else if (psStructure->selected)

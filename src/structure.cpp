@@ -44,6 +44,7 @@
 #include "miscimd.h"
 #include "effects.h"
 #include "combat.h"
+#include "defenceorders.h"
 #include "lib/sound/audio.h"
 #include "lib/sound/audio_id.h"
 #include "stats.h"
@@ -1266,6 +1267,83 @@ bool isBuildableOnWalls(STRUCTURE_TYPE type)
 	return type == REF_DEFENSE || type == REF_GATE;
 }
 
+namespace
+{
+enum class DefenceKind
+{
+	None,
+	Hardpoint,
+	Bunker,
+	AntiAir,
+	Sensor,
+	Tower,
+	Emplacement,
+	Fortress
+};
+
+/// Defences of the same kind can be swapped for each other.
+DefenceKind defenceKind(const STRUCTURE_STATS *stats)
+{
+	if (stats->type == REF_FORTRESS)
+	{
+		return DefenceKind::Fortress;
+	}
+	if (stats->type != REF_DEFENSE)
+	{
+		return DefenceKind::None;
+	}
+	if (stats->combinesWithWall || stats->id.startsWith("WallTower"))
+	{
+		return DefenceKind::Hardpoint;
+	}
+	if (stats->strength == STRENGTH_BUNKER)
+	{
+		return DefenceKind::Bunker;
+	}
+	const WEAPON_STATS *weapon = stats->numWeaps > 0 ? stats->psWeapStat[0] : nullptr;
+	if (weapon == nullptr)
+	{
+		return stats->pSensor != nullptr || stats->pECM != nullptr ? DefenceKind::Sensor : DefenceKind::None;
+	}
+	if (weapon->surfaceToAir == SHOOT_IN_AIR)
+	{
+		return DefenceKind::AntiAir;
+	}
+	return stats->id.startsWith("GuardTower") || stats->id.startsWith("Tower-") ? DefenceKind::Tower : DefenceKind::Emplacement;
+}
+} // anonymous namespace
+
+STRUCTURE *defenceToSwap(const STRUCTURE_STATS *stats, Vector2i pos, uint16_t direction, unsigned player)
+{
+	// Computer players look for free places with the same check, so they must not be offered their own defences.
+	if (stats == nullptr || !tileOnMap(map_coord(pos)) || !isHumanPlayer(player))
+	{
+		return nullptr;
+	}
+	const DefenceKind kind = defenceKind(stats);
+	STRUCTURE *old = castStructure(worldTile(pos)->psObject);
+	if (kind == DefenceKind::None || old == nullptr || old->died != 0 || old->player != player || old->status != SS_BUILT
+	    || old->pStructureType == stats || defenceKind(old->pStructureType) != kind)
+	{
+		return nullptr;
+	}
+	const StructureBounds oldBounds = getStructureBounds(old), newBounds = getStructureBounds(stats, pos, direction);
+	return oldBounds.map == newBounds.map && oldBounds.size == newBounds.size ? old : nullptr;
+}
+
+bool canAffordSwap(const STRUCTURE_STATS *stats, const STRUCTURE *replaced)
+{
+	int64_t power = getPowerForNewRequest(replaced->player, PowerPriority::Building) + structureTotalReturn(replaced);
+	for (const STRUCTURE *site : apsStructLists[replaced->player])
+	{
+		if (site->status == SS_BEING_BUILT && site->currentBuildPts <= 0 && checkPowerRequest(site) == -1)
+		{
+			power -= site->pStructureType->powerToBuild;  // Just placed, and about to be paid
+		}
+	}
+	return power >= static_cast<int64_t>(stats->powerToBuild);
+}
+
 static void structFindWalls(unsigned player, Vector2i map, bool aWallPresent[5][5], STRUCTURE *apsStructs[5][5])
 {
 	for (int y = -2; y <= 2; ++y)
@@ -1596,6 +1674,13 @@ STRUCTURE *buildStructureDir(STRUCTURE_STATS *pStructureType, UDWORD x, UDWORD y
 				removeFeature(psFeature);
 				turnOffMultiMsg(false);
 			}
+		}
+
+		if (STRUCTURE *replaced = FromSave ? nullptr : defenceToSwap(pStructureType, Vector2i(x, y), direction, player))
+		{
+			// Same as demolishing it first
+			addPower(player, structureTotalReturn(replaced));
+			removeStruct(replaced, true);
 		}
 
 		for (int tileY = map.y; tileY < map.y + size.y; ++tileY)
@@ -3136,6 +3221,8 @@ static void aiUpdateStructure(STRUCTURE *psStructure, bool isMission)
 		psStructure->asWeaps[0].ammo = 0; // do not fire more than once
 	}
 
+	updateDefenceOrders(psStructure);
+
 	/* See if there is an enemy to attack */
 	if (psStructure->numWeaps > 0)
 	{
@@ -4052,13 +4139,14 @@ std::vector<STRUCTURE_STATS *> fillStructureList(UDWORD _selectedPlayer, UDWORD 
 	ASSERT_OR_RETURN(structureList, _selectedPlayer < MAX_PLAYERS, "_selectedPlayer = %" PRIu32 "", _selectedPlayer);
 
 	// counters for current nb of buildings, max buildings, current nb modules
-	int8_t researchLabCurrMax[] 	= {0, 0};
-	int8_t factoriesCurrMax[] 		= {0, 0};
-	int8_t vtolFactoriesCurrMax[] 	= {0, 0};
-	int8_t powerGenCurrMax[]		= {0, 0};
-	int8_t factoryModules 			= 0;
-	int8_t powerGenModules			= 0;
-	int8_t researchModules			= 0;
+	// 64 bits, since a limit can be LOTS_OF, and is multiplied below
+	uint64_t researchLabCurrMax[]	= {0, 0};
+	uint64_t factoriesCurrMax[]		= {0, 0};
+	uint64_t vtolFactoriesCurrMax[]	= {0, 0};
+	uint64_t powerGenCurrMax[]		= {0, 0};
+	uint64_t factoryModules			= 0;
+	uint64_t powerGenModules		= 0;
+	uint64_t researchModules		= 0;
 
 	//if currently on a mission can't build factory/research/power/derricks
 	if (!missionIsOffworld())
@@ -4090,7 +4178,7 @@ std::vector<STRUCTURE_STATS *> fillStructureList(UDWORD _selectedPlayer, UDWORD 
 	{
 		if (apStructTypeLists[_selectedPlayer][inc] == AVAILABLE || (includeRedundantDesigns && apStructTypeLists[_selectedPlayer][inc] == REDUNDANT))
 		{
-			int8_t *counter;
+			uint64_t *counter;
 			if (asStructureStats[inc].type == REF_RESEARCH)
 			{
 				counter = researchLabCurrMax;
@@ -4117,7 +4205,7 @@ std::vector<STRUCTURE_STATS *> fillStructureList(UDWORD _selectedPlayer, UDWORD 
 		}
 	}
 
-	debug(LOG_NEVER, "structures: RL %i/%i (%i), F %i/%i (%i), VF %i/%i, PG %i/%i (%i)",
+	debug(LOG_NEVER, "structures: RL %" PRIu64 "/%" PRIu64 " (%" PRIu64 "), F %" PRIu64 "/%" PRIu64 " (%" PRIu64 "), VF %" PRIu64 "/%" PRIu64 ", PG %" PRIu64 "/%" PRIu64 " (%" PRIu64 ")",
 					researchLabCurrMax[0], researchLabCurrMax[1], researchModules,
 					factoriesCurrMax[0], factoriesCurrMax[1], factoryModules,
 					vtolFactoriesCurrMax[0], vtolFactoriesCurrMax[1],
@@ -4434,6 +4522,11 @@ bool validLocation(BASE_STATS *psStats, Vector2i pos, uint16_t direction, unsign
 					{
 						return false; // needed to be connected to another building
 					}
+				}
+
+				if (defenceToSwap(psBuilding, pos, direction, player) != nullptr)
+				{
+					break;
 				}
 
 				/*need to check each tile the structure will sit on*/
@@ -4813,11 +4906,6 @@ bool destroyStruct(STRUCTURE *psDel, unsigned impactTime)
 				}
 			}
 		}
-	}
-
-	if (bMultiPlayer)
-	{
-		technologyGiveAway(psDel);  // Drop an artifact, if applicable.
 	}
 
 	// updates score stats only if not wall
@@ -6904,6 +6992,7 @@ STRUCTURE *giftSingleStructure(STRUCTURE *psStructure, UBYTE attackPlayer, bool 
 			removeStructureFromList(psStructure, apsStructLists);
 
 			psStructure->selected = false;
+			psStructure->defenceOrders = DEFENCE_ORDERS();
 
 			// change player id
 			psStructure->player	= (UBYTE)attackPlayer;
