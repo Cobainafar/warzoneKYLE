@@ -44,6 +44,7 @@
 #include "miscimd.h"
 #include "effects.h"
 #include "combat.h"
+#include "defenceorders.h"
 #include "lib/sound/audio.h"
 #include "lib/sound/audio_id.h"
 #include "stats.h"
@@ -3219,6 +3220,8 @@ static void aiUpdateStructure(STRUCTURE *psStructure, bool isMission)
 		triggerEventStructureReady(psStructure);
 		psStructure->asWeaps[0].ammo = 0; // do not fire more than once
 	}
+
+	updateDefenceOrders(psStructure);
 
 	/* See if there is an enemy to attack */
 	if (psStructure->numWeaps > 0)
@@ -6989,6 +6992,7 @@ STRUCTURE *giftSingleStructure(STRUCTURE *psStructure, UBYTE attackPlayer, bool 
 			removeStructureFromList(psStructure, apsStructLists);
 
 			psStructure->selected = false;
+			psStructure->defenceOrders = DEFENCE_ORDERS();
 
 			// change player id
 			psStructure->player	= (UBYTE)attackPlayer;

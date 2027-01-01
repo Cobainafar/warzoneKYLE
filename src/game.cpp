@@ -72,6 +72,7 @@
 #include "campaigninfo.h"
 #include "scores.h"
 #include "design.h"
+#include "defenceorders.h"
 #include "component.h"
 #include "radar.h"
 #include "cmddroid.h"
@@ -6783,6 +6784,7 @@ bool writeStructFile(const char *pFileName)
 #endif
 				}
 			}
+			saveDefenceOrders(ini, psCurr);
 			ini.setValue("currentBuildPts", psCurr->currentBuildPts);
 			if (psCurr->pFunctionality)
 			{
@@ -6932,6 +6934,7 @@ bool loadSaveStructurePointers(const WzString& filename, PerPlayerStructureLists
 				}
 			}
 		}
+		loadDefenceOrders(ini, psStruct);
 		if (ini.contains("Factory/commander/id")) {
 				ASSERT(psStruct->pStructureType->type == REF_FACTORY || psStruct->pStructureType->type == REF_CYBORG_FACTORY
 				       || psStruct->pStructureType->type == REF_VTOL_FACTORY, "Bad type");

@@ -47,6 +47,7 @@
 #include "clparse.h"
 #include "data.h"
 #include "power.h"
+#include "defenceorders.h"
 #include "cmddroid.h"								//  for commanddroidupdatekills
 #include "wrappers.h"								// for game over
 #include "component.h"
@@ -1550,6 +1551,9 @@ bool recvMessage()
 				break;
 			case GAME_SYNC_OPT_CHANGE:
 				recvSyncOptChange(queue);
+				break;
+			case GAME_DEFENCE_ORDERS:
+				recvDefenceOrders(queue);
 				break;
 			case REPLAY_ENDED:
 				if (!NETisReplay())

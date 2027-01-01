@@ -146,6 +146,7 @@ enum MESSAGE_TYPES
 	GAME_DEBUG_FINISH_RESEARCH,     ///< Research has been completed.
 	// End of debug messages.
 	GAME_SYNC_OPT_CHANGE,			///< Change synchronized options for a player (ex formation options)
+	GAME_DEFENCE_ORDERS,			///< Which enemies defences should attack
 	GAME_MAX_TYPE,                  ///< Maximum+1 valid GAME_ type, *MUST* be last.
 
 	// The following messages are used for playing back replays.

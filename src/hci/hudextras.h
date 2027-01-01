@@ -17,7 +17,7 @@
 	Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA
 */
 /** @file
- *  Small additions to the in-game display: what gets power first, the switch for the sensor line, and how far the research goals are.
+ *  Small additions to the in-game display: what gets power first, the switches for the sensor line and the range line, the orders of selected defences, and how far the research goals are.
  */
 
 #pragma once

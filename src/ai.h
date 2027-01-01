@@ -71,6 +71,9 @@ int aiBestNearestTarget(DROID *psDroid, BASE_OBJECT **ppsObj, int weapon_slot, i
 // Are there a lot of bullets heading towards the structure?
 bool aiObjectIsProbablyDoomed(BASE_OBJECT const *psObject, bool isDirect);
 
+/// Is it a wall or a wall corner?
+bool aiObjIsWall(BASE_OBJECT const *psObj);
+
 // Update the expected damage of the object.
 void aiObjectAddExpectedDamage(BASE_OBJECT *psObject, SDWORD damage, bool isDirect);
 

@@ -21,6 +21,7 @@
  */
 
 #include "hudextras.h"
+#include "orderbox.h"
 
 #include "lib/framework/frame.h"
 #include "lib/framework/i18n.h"
@@ -33,13 +34,16 @@
 #include "lib/widget/button.h"
 #include "lib/widget/paragraph.h"
 #include "../autoresearch.h"
+#include "../defenceorders.h"
 #include "../display3d.h"
 #include "../hci.h"
+#include "../intfac.h"
 #include "../multiplay.h"
 #include "../power.h"
 #include "../radar.h"
 #include "../screens/techtreescreen.h"
 #include "../sensorline.h"
+#include "../structuredef.h"
 
 #include <algorithm>
 #include <array>
@@ -203,19 +207,39 @@ private:
 	unsigned lastRun = 0;
 };
 
-/// Above the power priority: switches the line around everything that the player can see
-class SensorLineSwitch: public W_BUTTON
+struct LineKind
+{
+	const char *name, *showTip, *hideTip;  ///< Not translated yet
+	PIELIGHT colour;
+	const bool &shown;
+	void (*toggle)();
+};
+
+const LineKind SENSOR_LINE = {
+	N_("Sensor line"),
+	N_("Show a line around everything that your units and buildings can see, on the ground and on the minimap"),
+	N_("Hide the line around everything that your units and buildings can see"),
+	pal_RGBA(70, 225, 255, 255), showSensorLine, toggleSensorLine
+};
+const LineKind RANGE_LINE = {
+	N_("Range line"),
+	N_("Show a line around everything that your defences can shoot at, or only the selected defences or units"),
+	N_("Hide the line around what your defences and units can shoot at"),
+	pal_RGBA(255, 165, 61, 255), showRangeLine, toggleRangeLine
+};
+
+/// Above the power priority: switches one of the lines on the ground
+class LineSwitch: public W_BUTTON
 {
 	static constexpr int HEIGHT = 18;
 	static constexpr int GAP = 4;
 
 public:
-	SensorLineSwitch(const std::shared_ptr<WIDGET> &_powerBar, const std::shared_ptr<WIDGET> &_below): powerBar(_powerBar), below(_below) {}
+	LineSwitch(const LineKind &_line, const std::shared_ptr<WIDGET> &_powerBar, const std::shared_ptr<WIDGET> &_below): line(_line), powerBar(_powerBar), below(_below) {}
 
 	std::string getTip() override
 	{
-		return showSensorLine ? _("Hide the line around everything that your units and buildings can see")
-		                      : _("Show a line around everything that your units and buildings can see, on the ground and on the minimap");
+		return gettext(line.shown ? line.hideTip : line.showTip);
 	}
 
 	bool hitTest(int x, int y) const override
@@ -229,7 +253,7 @@ public:
 		W_BUTTON::released(context, key);
 		if (wasDown && isShown())
 		{
-			toggleSensorLine();
+			line.toggle();
 		}
 	}
 
@@ -238,10 +262,11 @@ protected:
 	{
 		W_BUTTON::run(context);
 		text.tick();
-		text.setText(WzString::fromUtf8(_("Sensor line")), font_small);
+		text.setText(WzString::fromUtf8(gettext(line.name)), font_small);
 		if (const auto widget = below.lock())
 		{
-			setGeometry(widget->x(), widget->y() - GAP - HEIGHT, text->width() + 28, HEIGHT);
+			const int textWidth = std::max<int>(iV_GetTextWidth(gettext(SENSOR_LINE.name), font_small), iV_GetTextWidth(gettext(RANGE_LINE.name), font_small));
+			setGeometry(widget->x(), widget->y() - GAP - HEIGHT, textWidth + 28, HEIGHT);
 		}
 	}
 
@@ -258,12 +283,12 @@ protected:
 			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 40));
 		}
 		iV_Box(x0, y0, x0 + width(), y0 + height(), pal_RGBA(109, 114, 180, 255));
-		if (showSensorLine)
+		if (line.shown)
 		{
-			pie_UniTransBoxFill(x0 + 6, y0 + 5, x0 + 14, y0 + 13, pal_RGBA(70, 225, 255, 255));
+			pie_UniTransBoxFill(x0 + 6, y0 + 5, x0 + 14, y0 + 13, line.colour);
 		}
 		iV_Box(x0 + 6, y0 + 5, x0 + 14, y0 + 13, pal_RGBA(195, 200, 236, 255));
-		text->render(x0 + 20, y0 + (height() - text->lineSize()) / 2 - text->aboveBase(), showSensorLine ? WZCOL_TEXT_BRIGHT : pal_RGBA(195, 200, 236, 255));
+		text->render(x0 + 20, y0 + (height() - text->lineSize()) / 2 - text->aboveBase(), line.shown ? WZCOL_TEXT_BRIGHT : pal_RGBA(195, 200, 236, 255));
 	}
 
 private:
@@ -273,6 +298,7 @@ private:
 		return bar != nullptr && bar->visible() && isPlaying();
 	}
 
+	const LineKind &line;
 	std::weak_ptr<WIDGET> powerBar, below;
 	WzCachedText text;
 };
@@ -412,12 +438,67 @@ private:
 	unsigned lastRefresh = 0;
 };
 
+/// For the order box, if defences are selected
+OrderBoxRows defenceOrderRows()
+{
+	if (!isPlaying())
+	{
+		return {};
+	}
+	const auto defences = selectedDefences();
+	if (defences.empty())
+	{
+		return {};
+	}
+	const auto makeButton = [&defences](OrderBoxGroup &group, DefenceChoice choice, uint8_t DEFENCE_ORDERS::*order, uint8_t value, uint16_t imageUp, uint16_t imageDown, const char *tip) {
+		bool possible = false, lit = true;  // It is only lit if it applies to all that can have it.
+		for (const STRUCTURE *psStruct : defences)
+		{
+			if (defenceHasChoice(psStruct, choice, value))
+			{
+				possible = true;
+				lit = lit && psStruct->defenceOrders.*order == value;
+			}
+		}
+		if (possible)
+		{
+			group.push_back({imageUp, imageDown, tip, lit, [choice, value, lit]() { sendDefenceChoice(selectedDefences(), choice, lit ? 0 : value); }});
+		}
+	};
+	OrderBoxGroup unit, range, health;
+	makeButton(unit, DefenceChoice::Unit, &DEFENCE_ORDERS::unit, DEFENCE_TANKS, IMAGE_ORD_DEF_TANK_UP, IMAGE_ORD_DEF_TANK_DOWN, _("Tanks First"));
+	makeButton(unit, DefenceChoice::Unit, &DEFENCE_ORDERS::unit, DEFENCE_CYBORGS, IMAGE_ORD_DEF_CYBORG_UP, IMAGE_ORD_DEF_CYBORG_DOWN, _("Cyborgs First"));
+	makeButton(unit, DefenceChoice::Unit, &DEFENCE_ORDERS::unit, DEFENCE_AIRCRAFT, IMAGE_ORD_DEF_AIRCRAFT_UP, IMAGE_ORD_DEF_AIRCRAFT_DOWN, _("Aircraft First"));
+	makeButton(range, DefenceChoice::Range, &DEFENCE_ORDERS::range, DEFENCE_NEAREST, IMAGE_ORD_DEF_NEAREST_UP, IMAGE_ORD_DEF_NEAREST_DOWN, _("Nearest"));
+	makeButton(range, DefenceChoice::Range, &DEFENCE_ORDERS::range, DEFENCE_FURTHEST, IMAGE_ORD_DEF_FURTHEST_UP, IMAGE_ORD_DEF_FURTHEST_DOWN, _("Furthest"));
+	makeButton(health, DefenceChoice::Health, &DEFENCE_ORDERS::health, DEFENCE_MOST_DAMAGED, IMAGE_ORD_DEF_DAMAGED_UP, IMAGE_ORD_DEF_DAMAGED_DOWN, _("Most Damaged"));
+	makeButton(health, DefenceChoice::Health, &DEFENCE_ORDERS::health, DEFENCE_STRONGEST, IMAGE_ORD_DEF_STRONGEST_UP, IMAGE_ORD_DEF_STRONGEST_DOWN, _("Strongest"));
+	OrderBoxRows rows;
+	for (auto &group : {unit, range, health})
+	{
+		if (!group.empty())
+		{
+			rows.push_back({group});
+		}
+	}
+	return rows;
+}
+
 } // anonymous namespace
 
 void addHudExtras(const std::shared_ptr<WIDGET> &parent, const std::shared_ptr<WIDGET> &powerBar)
 {
 	const auto priority = std::make_shared<PowerPrioritySelector>(powerBar);
 	parent->attach(priority);
-	parent->attach(std::make_shared<SensorLineSwitch>(powerBar, priority));
+	const auto rangeSwitch = std::make_shared<LineSwitch>(RANGE_LINE, powerBar, priority);
+	parent->attach(rangeSwitch);
+	parent->attach(std::make_shared<LineSwitch>(SENSOR_LINE, powerBar, rangeSwitch));
 	parent->attach(std::make_shared<ResearchGoalsPanel>());
+	static bool added = false;
+	if (!added)
+	{
+		addOrderBoxProvider(defenceOrderRows);
+		added = true;
+	}
+	parent->attach(makeOrderBox(powerBar));
 }

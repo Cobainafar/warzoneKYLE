@@ -2472,6 +2472,11 @@ void kf_ToggleSensorLine()
 	toggleSensorLine();
 }
 
+void kf_ToggleRangeLine()
+{
+	toggleRangeLine();
+}
+
 void kf_ToggleRadarAllyEnemy()
 {
 	bEnemyAllyRadarColor = !bEnemyAllyRadarColor;

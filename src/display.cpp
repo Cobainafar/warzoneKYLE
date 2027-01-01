@@ -34,6 +34,7 @@
 #include "profiling.h"
 
 #include "action.h"
+#include "defenceorders.h"
 #include "display.h"
 #include "droid.h"
 #include "fpath.h"
@@ -984,6 +985,14 @@ void processMouseClickInput()
 		{
 			wzSetCursor(CURSOR_SELECT); // Special casing for LasSat or own unit
 		}
+		else if ((item == MT_ENEMYDROID || item == MT_ENEMYSTR) && !selectedDefences().empty())
+		{
+			wzSetCursor(CURSOR_ATTACK);
+		}
+		else if (ObjUnderMouse && ObjUnderMouse->player == selectedPlayer && ObjUnderMouse->type == OBJ_STRUCTURE && canOrderDefence((STRUCTURE *)ObjUnderMouse))
+		{
+			wzSetCursor(CURSOR_SELECT);
+		}
 	}
 }
 
@@ -1734,6 +1743,7 @@ static void dealWithLMBDroid(DROID *psDroid, SELECTION_TYPE selection)
 		{
 			orderStructureObj(selectedPlayer, (BASE_OBJECT *)psDroid);
 		}
+		orderSelectedDefences(psDroid);
 
 		FeedbackOrderGiven();
 		return;
@@ -1896,6 +1906,7 @@ static void dealWithLMBStructure(STRUCTURE *psStructure, SELECTION_TYPE selectio
 		{
 			orderStructureObj(selectedPlayer, (BASE_OBJECT *)psStructure);
 		}
+		orderSelectedDefences(psStructure);
 		FeedbackOrderGiven();
 		return;
 	}
@@ -1911,6 +1922,13 @@ static void dealWithLMBStructure(STRUCTURE *psStructure, SELECTION_TYPE selectio
 	if (selectedPlayer >= MAX_PLAYERS)
 	{
 		return; // do not proceed
+	}
+
+	if (ownStruct && selection == SC_INVALID && !specialOrderKeyDown() && canOrderDefence(psStructure))
+	{
+		selectDefence(psStructure, ctrlShiftDown());
+		FeedbackOrderGiven();
+		return;
 	}
 
 	/* Got to be built. Also, you can't 'select' derricks */
@@ -2225,6 +2243,10 @@ static void dealWithLMBDClick()
 					           map_coord(psStructure->pFunctionality->repairFacility.psDeliveryPoint->coords.y),
 					           true);
 				}
+				else if (canOrderDefence(psStructure) && !anyDroidSelected(selectedPlayer))
+				{
+					selectDefencesLike(psStructure);
+				}
 			}
 		}
 	}
@@ -2354,6 +2376,14 @@ static void dealWithRMB()
 					else
 					{
 						intDemolishCancel();
+					}
+				}
+				else if (canOrderDefence(psStructure) && (ctrlShiftDown() || !psStructure->selected || selectedDefences().size() > 1))
+				{
+					selectDefence(psStructure, ctrlShiftDown());
+					if (bRightClickOrders)
+					{
+						printStructureInfo(psStructure);
 					}
 				}
 				else if (psStructure->selected)

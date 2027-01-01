@@ -20,7 +20,12 @@
  *  A line around everything that the player's own units and structures can see, on the ground and on the minimap.
  *
  *  It follows what the game itself uses to decide what is seen, so hills, jammers and sensor upgrades count,
- *  but the satellite uplink doesn't. Only for display, nothing here changes the game.
+ *  but the satellite uplink doesn't.
+ *
+ *  The range line works the same way, and shows how far weapons reach: those of the selected units and defences, or
+ *  if none are selected, those of all defences. Artillery and anti-aircraft sites only count when they are selected.
+ *
+ *  Only for display, nothing here changes the game.
  */
 
 #pragma once
@@ -30,14 +35,16 @@
 
 #include <glm/mat4x4.hpp>
 
-extern bool showSensorLine;  ///< Switched by the player, and remembered between games
+extern bool showSensorLine, showRangeLine;  ///< Switched by the player, and remembered between games
 
 void toggleSensorLine();
+void toggleRangeLine();
 
-/// Has to be called each frame before the others, works out the line again a few times each second.
+/// For both lines. Has to be called each frame before the others, works out the line again a few times each second.
 void updateSensorLine();
 
 void drawSensorLine(const glm::mat4 &viewMatrix);
 
 /// Is the tile on the line, on the inside of it?
 bool sensorLineOnTile(int x, int y);
+bool rangeLineOnTile(int x, int y);

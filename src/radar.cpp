@@ -537,7 +537,7 @@ static void DrawRadarTiles()
 				pRaderBuffer[pixelStartPos + 3] = WZCOL_BLACK.byte.a;
 				continue;
 			}
-			auto radarColor = sensorLineOnTile(x, y) ? pal_RGBA(200, 255, 255, 255) : appliedRadarColour(radarDrawMode, psTile);
+			auto radarColor = rangeLineOnTile(x, y) ? pal_RGBA(255, 165, 61, 255) : sensorLineOnTile(x, y) ? pal_RGBA(200, 255, 255, 255) : appliedRadarColour(radarDrawMode, psTile);
 			pRaderBuffer[pixelStartPos] = radarColor.byte.r;
 			pRaderBuffer[pixelStartPos + 1] = radarColor.byte.g;
 			pRaderBuffer[pixelStartPos + 2] = radarColor.byte.b;

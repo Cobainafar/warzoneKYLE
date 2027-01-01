@@ -70,6 +70,8 @@
 #include "radar.h"
 #include "display3d.h"
 #include "sensorline.h"
+#include "defenceorders.h"
+#include "hci/orderbox.h"
 #include "lighting.h"
 #include "console.h"
 #include "projectile.h"
@@ -487,6 +489,20 @@ public:
 		}
 	}
 
+	/// Marks what the player told the selected defences to attack.
+	void addOrderedTargetsToRender()
+	{
+		for (const STRUCTURE *psStruct : selectedDefences())
+		{
+			const BASE_OBJECT *psTarget = defenceOrderedTarget(psStruct);
+			if (psTarget != nullptr && psTarget->sDisplay.frameNumber == currentGameFrame && psTarget->visibleForLocalDisplay()
+			    && std::find(orderedTargets.begin(), orderedTargets.end(), psTarget) == orderedTargets.end())
+			{
+				orderedTargets.push_back(psTarget);
+			}
+		}
+	}
+
 	void addStructureTargetingGfxToRender()
 	{
 		// Future todo: make this instanced as well?
@@ -557,6 +573,11 @@ public:
 			}
 		}
 
+		for (const BASE_OBJECT *psTarget : orderedTargets)
+		{
+			iV_DrawImage(IntImages, getTargettingGfx(), psTarget->sDisplay.screenX, psTarget->sDisplay.screenY);
+		}
+
 		// draw last rects
 		batchedMultiRectRenderer.drawRects(4);
 	}
@@ -574,6 +595,7 @@ public:
 		rankedDroids.clear();
 		structsToDraw.clear();
 		renderStructureTargetingGfx = false;
+		orderedTargets.clear();
 		batchedMultiRectRenderer.clear();
 	}
 
@@ -587,6 +609,7 @@ private:
 	std::vector<DROID *> rankedDroids;
 	std::vector<STRUCTURE *> structsToDraw;
 	bool renderStructureTargetingGfx = false;
+	std::vector<const BASE_OBJECT *> orderedTargets;
 	BatchedMultiRectRenderer batchedMultiRectRenderer;
 };
 
@@ -1057,6 +1080,10 @@ void draw3DScene()
 	/* Have we released the drag box? */
 	if (dragBox3D.status == DRAG_RELEASED)
 	{
+		if (wallDrag.status == DRAG_INACTIVE && buildState == BUILD3D_NONE)
+		{
+			selectDefencesIn(dragQuad);
+		}
 		dragBox3D.status = DRAG_INACTIVE;
 	}
 
@@ -1151,14 +1178,16 @@ void draw3DScene()
 		char buildInfo[255];
 		bool showMs = (gameTimeGetMod() < Rational(1, 4));
 		getAsciiTime(buildInfo, showMs ? graphicsTime : gameTime, showMs);
-		txtLevelName.render(RET_X + 134, 410 + E_H, WZCOL_TEXT_MEDIUM);
 		const DebugInputManager& dbgInputManager = gInputManager.debugManager();
+		const int lowestText = (dbgInputManager.debugMappingsAllowed() ? 436 : 422) + E_H;
+		const int shift = aboveOrderBox(lowestText) - lowestText;
+		txtLevelName.render(RET_X + 134, 410 + E_H + shift, WZCOL_TEXT_MEDIUM);
 		if (dbgInputManager.debugMappingsAllowed())
 		{
-			txtDebugStatus.render(RET_X + 134, 436 + E_H, WZCOL_TEXT_MEDIUM);
+			txtDebugStatus.render(RET_X + 134, 436 + E_H + shift, WZCOL_TEXT_MEDIUM);
 		}
 		txtCurrentTime.setText(buildInfo, font_small);
-		txtCurrentTime.render(RET_X + 134, 422 + E_H, WZCOL_TEXT_MEDIUM);
+		txtCurrentTime.render(RET_X + 134, 422 + E_H + shift, WZCOL_TEXT_MEDIUM);
 	}
 
 	while (playerPos.r.y > DEG(360))
@@ -3444,6 +3473,7 @@ static void	drawStructureSelections()
 	batchedObjectStatusRenderer.addStructureSelectionsToRender(selectedPlayer, psClickedOn, bMouseOverOwnStructure);
 
 	batchedObjectStatusRenderer.addStructureTargetingGfxToRender();
+	batchedObjectStatusRenderer.addOrderedTargetsToRender();
 
 	if (bMouseOverStructure && !bMouseOverOwnStructure)
 	{
