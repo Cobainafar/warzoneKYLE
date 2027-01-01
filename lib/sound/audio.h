@@ -46,6 +46,8 @@ void audio_PlayCallbackTrack(int iTrack, AUDIO_CALLBACK pUserCallback);
 AUDIO_STREAM *audio_PlayStream(const char *fileName, float volume, const std::function<void (const AUDIO_STREAM *, const void *)>& onFinished, const void *user_data);
 void audio_QueueTrack(SDWORD iTrack);
 void audio_QueueTrackMinDelay(SDWORD iTrack, UDWORD iMinDelay);
+bool audio_QueueVoiceLine(const char *fileName, unsigned maxWaiting);
+void audio_ReleaseVoiceLines(bool onlyUnused);
 void audio_QueueTrackMinDelayPos(SDWORD iTrack, UDWORD iMinDelay, SDWORD iX, SDWORD iY, SDWORD iZ);
 void audio_QueueTrackGroup(SDWORD iTrack, SDWORD iGroup);
 void audio_QueueTrackPos(SDWORD iTrack, SDWORD iX, SDWORD iY, SDWORD iZ);

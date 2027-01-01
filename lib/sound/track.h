@@ -84,6 +84,7 @@ bool	sound_Shutdown();
 TRACK 	*sound_LoadTrackFromFile(const char *fileName);
 unsigned int sound_SetTrackVals(const char *fileName, bool loop, unsigned int volume, unsigned int audibleRadius);
 void	sound_ReleaseTrack(TRACK *psTrack);
+SDWORD	sound_AddTrack(TRACK *psTrack, unsigned int volume);
 
 void	sound_StopTrack(AUDIO_SAMPLE *psSample);
 void	sound_PauseTrack(AUDIO_SAMPLE *psSample);

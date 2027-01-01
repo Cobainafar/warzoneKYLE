@@ -154,6 +154,15 @@ unsigned int sound_SetTrackVals(const char *fileName, bool loop, unsigned int vo
 // =======================================================================================================================
 // =======================================================================================================================
 //
+/// Give a track that was loaded outside the resource system an ID. The caller must release it with sound_ReleaseTrack.
+SDWORD sound_AddTrack(TRACK *psTrack, unsigned int volume)
+{
+	const UDWORD trackID = sound_GetAvailableID();
+	psTrack->iVol = volume;
+	g_apTrack[trackID] = psTrack;
+	return static_cast<SDWORD>(trackID);
+}
+
 void sound_ReleaseTrack(TRACK *psTrack)
 {
 	// This is here to save CPU wasted by the loop below;

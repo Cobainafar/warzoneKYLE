@@ -35,7 +35,9 @@
 #include "openal_error.h"
 #include "mixer.h"
 
+#include <algorithm>
 #include <list>
+#include <vector>
 
 // defines
 #define NO_SAMPLE				- 2
@@ -48,6 +50,13 @@ static bool			g_bAudioEnabled = false;
 static bool			g_bAudioPaused = false;
 static AUDIO_SAMPLE g_sPreviousSample;
 static int			g_iPreviousSampleTime = 0;
+
+struct VoiceLine
+{
+	TRACK *psTrack;
+	SDWORD iTrack;
+};
+static std::vector<VoiceLine> g_voiceLines;	///< spoken lines loaded from disk when needed, not by the resource system
 
 
 WZAudioDataResourceInterface::WZAudioDataResourceInterface()
@@ -159,6 +168,7 @@ bool audio_Shutdown(void)
 		return true;
 	}
 
+	audio_ReleaseVoiceLines(false);
 	bOK = sound_Shutdown();
 
 	// empty sample list
@@ -397,6 +407,51 @@ void audio_QueueTrackMinDelay(SDWORD iTrack, UDWORD iMinDelay)
 
 	// Set last finished tracktime to current time to prevent parallel playing of this track
 	sound_SetTrackTimeLastFinished(iTrack, sound_GetGameTime());
+}
+
+/// Free spoken lines. With onlyUnused, those still playing or waiting to be played are kept.
+void audio_ReleaseVoiceLines(bool onlyUnused)
+{
+	auto inUse = [](const std::list<AUDIO_SAMPLE *> &samples, SDWORD iTrack) {
+		return std::any_of(samples.begin(), samples.end(), [iTrack](const AUDIO_SAMPLE *psSample) { return psSample->iTrack == iTrack; });
+	};
+	g_voiceLines.erase(std::remove_if(g_voiceLines.begin(), g_voiceLines.end(), [&](const VoiceLine &line) {
+		if (onlyUnused && (inUse(g_psSampleQueue, line.iTrack) || inUse(g_psSampleList, line.iTrack)))
+		{
+			return false;
+		}
+		sound_ReleaseTrack(line.psTrack);
+		return true;
+	}), g_voiceLines.end());
+}
+
+/** Queue a spoken line that is loaded from disk only now, for large sets of lines of which a game uses a few.
+ *  \param fileName full path of the .ogg file
+ *  \param maxWaiting do not queue the line if this many such lines are already waiting to be played
+ *  \return false if there is no such line or too many are waiting, so the caller can play something shorter
+ */
+bool audio_QueueVoiceLine(const char *fileName, unsigned maxWaiting)
+{
+	if (audio_Disabled() || audio_Paused())
+	{
+		return true;	// nothing can be heard anyway
+	}
+	const auto waiting = std::count_if(g_psSampleQueue.begin(), g_psSampleQueue.end(), [](const AUDIO_SAMPLE *psSample) {
+		return std::any_of(g_voiceLines.begin(), g_voiceLines.end(), [psSample](const VoiceLine &line) { return line.iTrack == psSample->iTrack; });
+	});
+	if (waiting >= static_cast<decltype(waiting)>(maxWaiting) || !PHYSFS_exists(fileName))
+	{
+		return false;
+	}
+	audio_ReleaseVoiceLines(true);
+	TRACK *psTrack = sound_LoadTrackFromFile(fileName);
+	if (psTrack == nullptr)
+	{
+		return false;
+	}
+	const SDWORD iTrack = sound_AddTrack(psTrack, AUDIO_VOL_MAX);
+	g_voiceLines.push_back({psTrack, iTrack});
+	return audio_QueueSample(iTrack) != nullptr;
 }
 
 //*
