@@ -26,6 +26,9 @@ if(NOT DEFINED STAGING_INFO_DIRECTORY OR "${STAGING_INFO_DIRECTORY}" STREQUAL ""
 	message( FATAL_ERROR "Missing required input define: STAGING_INFO_DIRECTORY" )
 endif()
 
+# - DROP_FILE: (optional) text file with the campaign's files to leave out, one path per line
+# - REPLACE_PATH: (optional) folder with files that replace the campaign's own
+
 #################################
 
 # Create empty staging directories
@@ -48,6 +51,20 @@ file(COPY "${INPUT_PATH}/" DESTINATION "${STAGING_FILES_DIRECTORY}"
 	PATTERN "mod-info.json" EXCLUDE
 	PATTERN "mod-banner.png" EXCLUDE
 )
+
+# Leave out the campaign's copies of old models, and add this version's own files
+if(DEFINED DROP_FILE AND EXISTS "${DROP_FILE}")
+	file(STRINGS "${DROP_FILE}" _dropped_files)
+	foreach(_dropped_file IN LISTS _dropped_files)
+		if(NOT EXISTS "${STAGING_FILES_DIRECTORY}/${_dropped_file}")
+			message(FATAL_ERROR "Listed in ${DROP_FILE}, but not in the campaign: ${_dropped_file}")
+		endif()
+		file(REMOVE "${STAGING_FILES_DIRECTORY}/${_dropped_file}")
+	endforeach()
+endif()
+if(DEFINED REPLACE_PATH AND EXISTS "${REPLACE_PATH}")
+	file(COPY "${REPLACE_PATH}/" DESTINATION "${STAGING_FILES_DIRECTORY}")
+endif()
 
 # Stage the mod-banner.png in STAGING_INFO_DIRECTORY
 file(GLOB _info_files LIST_DIRECTORIES false

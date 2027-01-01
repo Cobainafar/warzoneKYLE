@@ -1,8 +1,10 @@
 PIE 4
 TYPE 200
-TEXTURE 0 page-8-player-buildings-bases.png
-TEXTURE 1 page-8-player-buildings-bases-urban.png
-TEXTURE 2 page-8-player-buildings-bases-rockies.png
+TEXTURE 0 page-840-ground-plates-arizona.png
+TEXTURE 1 page-841-ground-plates-urban.png
+TEXTURE 2 page-842-ground-plates-rockies.png
+NORMALMAP 0 page-840-ground-plates_normal.png
+SPECULARMAP 0 page-840-ground-plates_specular.png
 LEVELS 1
 LEVEL 1
 POINTS 4
@@ -11,5 +13,5 @@ POINTS 4
 	128 0 -128
 	-128 0 -128
 POLYGONS 2
-	200 3 0 1 2 0.00781251 0.507812 0.496094 0.507812 0.496094 0.992188
-	200 3 0 2 3 0.00781251 0.507812 0.496094 0.992188 0.00781251 0.992188
+	200 3 0 1 2 0.827657 0.669290 0.827657 0.998233 0.498715 0.998233
+	200 3 0 2 3 0.827657 0.669290 0.498715 0.998233 0.498715 0.669290
