@@ -548,7 +548,7 @@ function mainBuilders(rotation)
 					continue;
 				}
 			}
-			if (power_gen.length < 10 && !berserk)
+			if (power_gen.length < Math.max(8, Math.ceil(resource_extractor.length / 4)) && !berserk)
 			{
 				if (builderBuild(obj, "A0PowerGenerator", rotation))
 				{

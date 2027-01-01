@@ -4136,13 +4136,14 @@ std::vector<STRUCTURE_STATS *> fillStructureList(UDWORD _selectedPlayer, UDWORD 
 	ASSERT_OR_RETURN(structureList, _selectedPlayer < MAX_PLAYERS, "_selectedPlayer = %" PRIu32 "", _selectedPlayer);
 
 	// counters for current nb of buildings, max buildings, current nb modules
-	int8_t researchLabCurrMax[] 	= {0, 0};
-	int8_t factoriesCurrMax[] 		= {0, 0};
-	int8_t vtolFactoriesCurrMax[] 	= {0, 0};
-	int8_t powerGenCurrMax[]		= {0, 0};
-	int8_t factoryModules 			= 0;
-	int8_t powerGenModules			= 0;
-	int8_t researchModules			= 0;
+	// 64 bits, since a limit can be LOTS_OF, and is multiplied below
+	uint64_t researchLabCurrMax[]	= {0, 0};
+	uint64_t factoriesCurrMax[]		= {0, 0};
+	uint64_t vtolFactoriesCurrMax[]	= {0, 0};
+	uint64_t powerGenCurrMax[]		= {0, 0};
+	uint64_t factoryModules			= 0;
+	uint64_t powerGenModules		= 0;
+	uint64_t researchModules		= 0;
 
 	//if currently on a mission can't build factory/research/power/derricks
 	if (!missionIsOffworld())
@@ -4174,7 +4175,7 @@ std::vector<STRUCTURE_STATS *> fillStructureList(UDWORD _selectedPlayer, UDWORD 
 	{
 		if (apStructTypeLists[_selectedPlayer][inc] == AVAILABLE || (includeRedundantDesigns && apStructTypeLists[_selectedPlayer][inc] == REDUNDANT))
 		{
-			int8_t *counter;
+			uint64_t *counter;
 			if (asStructureStats[inc].type == REF_RESEARCH)
 			{
 				counter = researchLabCurrMax;
@@ -4201,7 +4202,7 @@ std::vector<STRUCTURE_STATS *> fillStructureList(UDWORD _selectedPlayer, UDWORD 
 		}
 	}
 
-	debug(LOG_NEVER, "structures: RL %i/%i (%i), F %i/%i (%i), VF %i/%i, PG %i/%i (%i)",
+	debug(LOG_NEVER, "structures: RL %" PRIu64 "/%" PRIu64 " (%" PRIu64 "), F %" PRIu64 "/%" PRIu64 " (%" PRIu64 "), VF %" PRIu64 "/%" PRIu64 ", PG %" PRIu64 "/%" PRIu64 " (%" PRIu64 ")",
 					researchLabCurrMax[0], researchLabCurrMax[1], researchModules,
 					factoriesCurrMax[0], factoriesCurrMax[1], factoryModules,
 					vtolFactoriesCurrMax[0], vtolFactoriesCurrMax[1],
