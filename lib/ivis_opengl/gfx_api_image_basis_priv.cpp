@@ -183,6 +183,18 @@ void gfx_api::initBasisTranscoder()
 		}
 		debug(LOG_3D, "  * GameTextureRGB: %s", (bestAvailableBasisCompressionFormat_GameTextureRGB[target_idx].has_value()) ? gfx_api::format_to_str(bestAvailableBasisCompressionFormat_GameTextureRGB[target_idx].value()) : "<none>");
 
+		// gfx_api::texture_type::normal_map: needs all three channels, so only the formats with the best quality are good enough
+		// Only for the separate textures of models. The ground's texture arrays keep uncompressed normal maps, as they always had.
+		if (target == gfx_api::pixel_format_target::texture_2d && bestAvailableBasisCompressionFormat_GameTextureRGBA[target_idx].has_value())
+		{
+			auto format = bestAvailableBasisCompressionFormat_GameTextureRGBA[target_idx].value();
+			if (format == gfx_api::pixel_format::FORMAT_ASTC_4x4_UNORM || format == gfx_api::pixel_format::FORMAT_RGBA_BPTC_UNORM)
+			{
+				bestAvailableBasisCompressionFormat_NormalMap[target_idx] = format;
+			}
+		}
+		debug(LOG_3D, "  * NormalMap: %s", (bestAvailableBasisCompressionFormat_NormalMap[target_idx].has_value()) ? gfx_api::format_to_str(bestAvailableBasisCompressionFormat_NormalMap[target_idx].value()) : "<none>");
+
 		// gfx_api::texture_type::alpha_mask:	// a single-channel texture, containing the alpha values
 		// gfx_api::texture_type::specular_map: // a single-channel texture, containing the specular / luma value
 		// gfx_api::texture_type::height_map:	// a single-channel texture, containing the height value

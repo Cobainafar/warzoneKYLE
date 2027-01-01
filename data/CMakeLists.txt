@@ -170,6 +170,9 @@ endif()
 
 include(WZBasisEncode)
 
+# Textures of this version's own models (replaced below by the compressed ones)
+set(_new_models_base_path "${CMAKE_CURRENT_SOURCE_DIR}/base_new_models")
+
 # default texpages path
 set(_texpages_PATHS
 	PATHS
@@ -328,6 +331,19 @@ if(WZ_ENABLE_BASIS_UNIVERSAL AND NOT WZ_CI_DISABLE_BASIS_COMPRESS_TEXTURES)
 			"texpages"
 		WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/base"
 	)
+
+	# Textures of this version's own models: compressed here, so that the game doesn't have to do it every time it loads
+	set(_new_models_dir "${CMAKE_CURRENT_SOURCE_DIR}/base_new_models/texpages")
+	set(_output_dir "${CMAKE_CURRENT_BINARY_DIR}/base_new_models/texpages")
+	file(GLOB NEW_MODELS_NORMAL LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_new_models_dir}/*_normal.png")
+	# one value per pixel, stored as greyscale
+	file(GLOB NEW_MODELS_SINGLE LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_new_models_dir}/*_specular.png" "${_new_models_dir}/*_tcmask.png")
+	file(GLOB NEW_MODELS_COLOUR LIST_DIRECTORIES false CONFIGURE_DEPENDS "${_new_models_dir}/*.png")
+	list(REMOVE_ITEM NEW_MODELS_COLOUR ${NEW_MODELS_NORMAL} ${NEW_MODELS_SINGLE})
+	WZ_BASIS_ENCODE_TEXTURES(OUTPUT_DIR "${_output_dir}" TYPE "TEXTURE" UASTC_LEVEL 2 ENCODING_TARGET texture_encoding TARGET_FOLDER data ALL FILES ${NEW_MODELS_COLOUR})
+	WZ_BASIS_ENCODE_TEXTURES(OUTPUT_DIR "${_output_dir}" TYPE "NORMALMAP" UASTC_LEVEL 1 ENCODING_TARGET texture_encoding TARGET_FOLDER data ALL FILES ${NEW_MODELS_NORMAL})
+	WZ_BASIS_ENCODE_TEXTURES(OUTPUT_DIR "${_output_dir}" TYPE "SPECULARMAP" UASTC_LEVEL 1 ENCODING_TARGET texture_encoding TARGET_FOLDER data ALL FILES ${NEW_MODELS_SINGLE})
+	set(_new_models_base_path "${CMAKE_CURRENT_BINARY_DIR}/base_new_models")
 
 	unset(TEXPAGES_BACKDROPS)
 	unset(TEXPAGES_BACKDROPS_ALL)
@@ -514,7 +530,7 @@ COMPRESS_ZIP(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/base.wz"
 	# Textures of this version's own models. base/texpages is a submodule from the official project, so they can't be in it.
 	PATHS
 		"texpages"
-	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/base_new_models"
+	WORKING_DIRECTORY "${_new_models_base_path}"
 	BUILD_ALWAYS_TARGET data_base
 	IGNORE_GIT
 	QUIET
