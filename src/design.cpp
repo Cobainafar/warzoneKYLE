@@ -25,6 +25,8 @@
  */
 #include <string.h>
 #include <algorithm>
+#include <tuple>
+#include <vector>
 
 #include "lib/framework/frame.h"
 #include "lib/framework/input.h"
@@ -220,6 +222,8 @@ char StringBuffer[STRING_BUFFER_SIZE];
 #define DES_WEAPONBUTTON_X		26
 #define DES_SYSTEMBUTTON_X		68
 #define DES_SYSTEMBUTTON_Y		10
+#define DES_BODYCLASS_Y			4
+#define DES_BODYCLASSHEIGHT		15
 
 // Stat bar y positions.
 #define	DES_STATBAR_Y1	(DES_CLICKBARY)
@@ -257,6 +261,8 @@ static bool intAddTemplateForm(DROID_TEMPLATE *psSelected);
 static bool intAddSystemButtons(DES_COMPMODE mode);
 /* Add the component buttons to the main tab of the system or component form */
 static bool intAddComponentButtons(ListTabWidget *compList, ComponentIterator iterator, unsigned compID, bool bWeapon);
+/* Add the buttons for the bodies of the chosen class */
+static void intAddBodyButtons(ListTabWidget *compList);
 static uint32_t intCalcSpeed(TYPE_OF_TERRAIN type, PROPULSION_STATS *psProp);
 static uint32_t calculatePropulsionWeight(COMPONENT_STATS &propulsionStats);
 /* Add the component buttons to the main tab of the component form */
@@ -470,6 +476,77 @@ static ComponentIterator bodyIterator()
 {
 	ASSERT(selectedPlayer < MAX_PLAYERS, "selectedPlayer: %" PRIu32 "", selectedPlayer);
 	return componentIterator(asBodyStats.data(), sizeof(BODY_STATS), apCompLists[selectedPlayer][COMP_BODY], asBodyStats.size());
+}
+
+/* The buttons above the list of bodies. Super heavy bodies have no size of their own in the stats. */
+enum DES_BODYCLASS
+{
+	BODYCLASS_LIGHT,
+	BODYCLASS_MEDIUM,
+	BODYCLASS_HEAVY,
+	BODYCLASS_SUPER,
+	BODYCLASS_COUNT,
+	BODYCLASS_ALL = BODYCLASS_COUNT,
+};
+
+/* Which bodies the list shows */
+static DES_BODYCLASS desBodyClass = BODYCLASS_LIGHT;
+
+static DES_BODYCLASS bodyClass(const BODY_STATS &body)
+{
+	// The stats give these two SIZE_HEAVY, which also sets how they take damage. Their research messages say "Super Heavy Body".
+	if (body.size == SIZE_SUPER_HEAVY || body.id == "Body13SUP" || body.id == "Body14SUP")
+	{
+		return BODYCLASS_SUPER;
+	}
+	switch (body.size)
+	{
+	case SIZE_LIGHT:
+		return BODYCLASS_LIGHT;
+	case SIZE_MEDIUM:
+		return BODYCLASS_MEDIUM;
+	default:
+		return BODYCLASS_HEAVY;
+	}
+}
+
+static bool bodyClassAvailable(DES_BODYCLASS wanted)
+{
+	bool found = false;
+	bodyIterator()([&](COMPONENT_STATS &stats, size_t) {
+		found = bodyClass(static_cast<BODY_STATS &>(stats)) == wanted;
+		return !found;
+	});
+	return found;
+}
+
+/* The available bodies of one class, or of all classes, from least to most armour */
+static ComponentIterator sortedBodyIterator(DES_BODYCLASS wanted)
+{
+	return [wanted](std::function<bool(COMPONENT_STATS &, size_t index)> callback)
+	{
+		std::vector<std::pair<BODY_STATS *, size_t>> bodies;
+		bodyIterator()([&](COMPONENT_STATS &stats, size_t index) {
+			auto &body = static_cast<BODY_STATS &>(stats);
+			if (wanted == BODYCLASS_ALL || bodyClass(body) == wanted)
+			{
+				bodies.emplace_back(&body, index);
+			}
+			return true;
+		});
+		std::stable_sort(bodies.begin(), bodies.end(), [](const std::pair<BODY_STATS *, size_t> &a, const std::pair<BODY_STATS *, size_t> &b) {
+			return std::make_tuple(bodyClass(*a.first), a.first->base.armour, a.first->weight)
+			       < std::make_tuple(bodyClass(*b.first), b.first->base.armour, b.first->weight);
+		});
+		for (auto &body : bodies)
+		{
+			if (!callback(*body.first, body.second))
+			{
+				return false;
+			}
+		}
+		return true;
+	};
 }
 
 static ComponentIterator weaponIterator()
@@ -1206,7 +1283,12 @@ static void intSetDesignMode(DES_COMPMODE newCompMode, bool forceRefresh)
 		break;
 	case IDES_BODY:
 		compList = intAddComponentForm();
-		intAddComponentButtons(compList, bodyIterator(), sCurrDesign.asParts[COMP_BODY], false);
+		if (!forceRefresh && desBodyClass != BODYCLASS_ALL && sCurrDesign.asParts[COMP_BODY] != 0)
+		{
+			// Open on the class of the design's own body
+			desBodyClass = bodyClass(*sCurrDesign.getBodyStats());
+		}
+		intAddBodyButtons(compList);
 		widgSetButtonState(psWScreen, IDDES_BODYFORM, WBUT_LOCK);
 		widgSetButtonState(psWScreen, IDDES_BODYBUTTON, WBUT_CLICKLOCK);
 		widgReveal(psWScreen, IDDES_BODYFORM);
@@ -2009,6 +2091,74 @@ static bool intAddSystemButtons(DES_COMPMODE mode)
 	}
 
 	return true;
+}
+
+/* One of the buttons that choose which class of bodies is listed */
+class BodyClassButton : public W_BUTTON
+{
+protected:
+	void display(int xOffset, int yOffset) override
+	{
+		const int x0 = x() + xOffset, y0 = y() + yOffset, x1 = x0 + width(), y1 = y0 + height();
+		const auto state = getState();
+		const bool disabled = (state & WBUT_DISABLE) != 0;
+		const bool selected = (state & WBUT_CLICKLOCK) != 0;
+		const bool highlight = !disabled && (state & (WBUT_HIGHLIGHT | WBUT_DOWN)) != 0;
+
+		const PIELIGHT edge = selected || highlight ? pal_RGBA(230, 237, 255, 255) : pal_RGBA(106, 111, 181, disabled ? 110 : 255);
+		const PIELIGHT fill = selected ? pal_RGBA(207, 224, 255, 255) : pal_RGBA(45, 44, 94, 255);
+		const PIELIGHT colour = selected ? pal_RGBA(20, 18, 62, 255) : pal_RGBA(201, 203, 238, disabled ? 90 : 255);
+		pie_UniTransBoxFill(x0, y0, x1, y1, edge);
+		pie_UniTransBoxFill(x0 + 1, y0 + 1, x1 - 1, y1 - 1, fill);
+
+		text.setText(pText, font_small);
+		const int textY = y0 + (height() - text.lineSize()) / 2 - text.aboveBase();
+		text.render(x0 + (width() - text.width()) / 2, textY, colour);
+	}
+
+private:
+	WzText text;
+};
+
+/* Add the light, medium, heavy and super buttons above the list of bodies */
+static void intAddBodyClassButtons()
+{
+	WIDGET *rightBase = widgGetFromID(psWScreen, IDDES_RIGHTBASE);
+	ASSERT_OR_RETURN(, rightBase != nullptr, "No component form");
+
+	const char *names[BODYCLASS_COUNT] = {_("Light"), _("Medium"), _("Heavy"), _("Super")};
+	const int left = (RET_FORMWIDTH - (DES_TABBUTWIDTH * 2 + DES_TABBUTGAP)) / 2;
+	for (int i = 0; i < BODYCLASS_COUNT; ++i)
+	{
+		auto button = std::make_shared<BodyClassButton>();
+		rightBase->attach(button);
+		button->id = IDDES_BODYCLASSSTART + i;
+		button->pText = WzString::fromUtf8(names[i]);
+		button->setGeometry(left + (i % 2) * (DES_TABBUTWIDTH + DES_TABBUTGAP), DES_BODYCLASS_Y + (i / 2) * (DES_BODYCLASSHEIGHT + DES_TABBUTGAP), DES_TABBUTWIDTH, DES_BODYCLASSHEIGHT);
+		if (i == desBodyClass)
+		{
+			button->setTip(_("Show all bodies"));
+			button->setState(WBUT_CLICKLOCK);  // Looks pressed in, but can still be clicked
+		}
+		else if (!bodyClassAvailable(static_cast<DES_BODYCLASS>(i)))
+		{
+			button->setState(WBUT_DISABLE);
+		}
+	}
+}
+
+/* List the bodies of the chosen class */
+static void intAddBodyButtons(ListTabWidget *compList)
+{
+	if (desBodyClass != BODYCLASS_ALL && !bodyClassAvailable(desBodyClass))
+	{
+		desBodyClass = BODYCLASS_ALL;
+	}
+	intAddComponentButtons(compList, sortedBodyIterator(desBodyClass), sCurrDesign.asParts[COMP_BODY], false);
+	// Keep the bars on the same scale whatever the list shows
+	widgSetBarRange(psWScreen, IDDES_BODYPOINTS, findMax(bodyIterator(), calcShadowBodyPoints));
+	widgSetBarRange(psWScreen, IDDES_POWERBAR, findMax(bodyIterator(), calcShadowPower));
+	intAddBodyClassButtons();
 }
 
 /* Add the component buttons to the main tab of the component form */
@@ -3310,6 +3460,13 @@ void intProcessDesign(UDWORD id)
 		{
 			triggerEvent(TRIGGER_DESIGN_SYSTEM);
 		}
+	}
+	else if (id >= IDDES_BODYCLASSSTART && id < IDDES_BODYCLASSSTART + BODYCLASS_COUNT)
+	{
+		// The button of the class on show brings back all bodies
+		auto pressed = static_cast<DES_BODYCLASS>(id - IDDES_BODYCLASSSTART);
+		desBodyClass = pressed == desBodyClass ? BODYCLASS_ALL : pressed;
+		intSetDesignMode(IDES_BODY, true);
 	}
 	else
 	{
