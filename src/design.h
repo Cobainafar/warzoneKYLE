@@ -47,6 +47,7 @@
 #define IDDES_WEAPONS_B		5029		// The weapon TURRET_B button for the Component form (right)
 
 #define IDDES_STOREBUTTON	5905		// Stored template button
+#define IDDES_BODYCLASSSTART	5910		// The first of the four body class buttons (light, medium, heavy, super)
 
 /* Design screen bar graph IDs */
 #define IDDES_BODYARMOUR_K	5100		// The body armour bar graph for kinetic weapons
