@@ -39,6 +39,7 @@
 #include "../power.h"
 #include "../radar.h"
 #include "../screens/techtreescreen.h"
+#include "../sensorline.h"
 
 #include <algorithm>
 #include <array>
@@ -202,6 +203,80 @@ private:
 	unsigned lastRun = 0;
 };
 
+/// Above the power priority: switches the line around everything that the player can see
+class SensorLineSwitch: public W_BUTTON
+{
+	static constexpr int HEIGHT = 18;
+	static constexpr int GAP = 4;
+
+public:
+	SensorLineSwitch(const std::shared_ptr<WIDGET> &_powerBar, const std::shared_ptr<WIDGET> &_below): powerBar(_powerBar), below(_below) {}
+
+	std::string getTip() override
+	{
+		return showSensorLine ? _("Hide the line around everything that your units and buildings can see")
+		                      : _("Show a line around everything that your units and buildings can see, on the ground and on the minimap");
+	}
+
+	bool hitTest(int x, int y) const override
+	{
+		return isShown() && W_BUTTON::hitTest(x, y);
+	}
+
+	void released(W_CONTEXT *context, WIDGET_KEY key) override
+	{
+		const bool wasDown = (getState() & WBUT_DOWN) != 0;
+		W_BUTTON::released(context, key);
+		if (wasDown && isShown())
+		{
+			toggleSensorLine();
+		}
+	}
+
+protected:
+	void run(W_CONTEXT *context) override
+	{
+		W_BUTTON::run(context);
+		text.tick();
+		text.setText(WzString::fromUtf8(_("Sensor line")), font_small);
+		if (const auto widget = below.lock())
+		{
+			setGeometry(widget->x(), widget->y() - GAP - HEIGHT, text->width() + 28, HEIGHT);
+		}
+	}
+
+	void display(int xOffset, int yOffset) override
+	{
+		if (!isShown())
+		{
+			return;
+		}
+		const int x0 = x() + xOffset, y0 = y() + yOffset;
+		pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(20, 17, 62, 230));
+		if ((getState() & WBUT_HIGHLIGHT) != 0)
+		{
+			pie_UniTransBoxFill(x0, y0, x0 + width(), y0 + height(), pal_RGBA(255, 255, 255, 40));
+		}
+		iV_Box(x0, y0, x0 + width(), y0 + height(), pal_RGBA(109, 114, 180, 255));
+		if (showSensorLine)
+		{
+			pie_UniTransBoxFill(x0 + 6, y0 + 5, x0 + 14, y0 + 13, pal_RGBA(70, 225, 255, 255));
+		}
+		iV_Box(x0 + 6, y0 + 5, x0 + 14, y0 + 13, pal_RGBA(195, 200, 236, 255));
+		text->render(x0 + 20, y0 + (height() - text->lineSize()) / 2 - text->aboveBase(), showSensorLine ? WZCOL_TEXT_BRIGHT : pal_RGBA(195, 200, 236, 255));
+	}
+
+private:
+	bool isShown() const
+	{
+		const auto bar = powerBar.lock();
+		return bar != nullptr && bar->visible() && isPlaying();
+	}
+
+	std::weak_ptr<WIDGET> powerBar, below;
+	WzCachedText text;
+};
+
 /// Above the minimap: how far the research goals are
 class ResearchGoalsPanel: public W_BUTTON
 {
@@ -341,6 +416,8 @@ private:
 
 void addHudExtras(const std::shared_ptr<WIDGET> &parent, const std::shared_ptr<WIDGET> &powerBar)
 {
-	parent->attach(std::make_shared<PowerPrioritySelector>(powerBar));
+	const auto priority = std::make_shared<PowerPrioritySelector>(powerBar);
+	parent->attach(priority);
+	parent->attach(std::make_shared<SensorLineSwitch>(powerBar, priority));
 	parent->attach(std::make_shared<ResearchGoalsPanel>());
 }

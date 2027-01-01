@@ -47,6 +47,7 @@
 #include "effects.h"
 #include "component.h"
 #include "radar.h"
+#include "sensorline.h"
 #include "structure.h"
 // FIXME Direct iVis implementation include!
 #include "lib/ivis_opengl/screen.h"
@@ -2465,6 +2466,11 @@ void kf_NormalSpeed()
 }
 
 // --------------------------------------------------------------------------
+
+void kf_ToggleSensorLine()
+{
+	toggleSensorLine();
+}
 
 void kf_ToggleRadarAllyEnemy()
 {

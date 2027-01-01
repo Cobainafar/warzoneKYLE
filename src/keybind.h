@@ -159,6 +159,7 @@ void kf_FaceSouth();
 void kf_FaceEast();
 void kf_FaceWest();
 void kf_ToggleRadarJump();
+void kf_ToggleSensorLine();
 void kf_MovePause();
 
 void kf_SpeedUp();

@@ -40,6 +40,7 @@
 #include "component.h"
 #include "console.h"
 #include "radar.h"
+#include "sensorline.h"
 #include "mapdisplay.h"
 #include "hci.h"
 #include "geometry.h"
@@ -536,7 +537,7 @@ static void DrawRadarTiles()
 				pRaderBuffer[pixelStartPos + 3] = WZCOL_BLACK.byte.a;
 				continue;
 			}
-			auto radarColor = appliedRadarColour(radarDrawMode, psTile);
+			auto radarColor = sensorLineOnTile(x, y) ? pal_RGBA(200, 255, 255, 255) : appliedRadarColour(radarDrawMode, psTile);
 			pRaderBuffer[pixelStartPos] = radarColor.byte.r;
 			pRaderBuffer[pixelStartPos + 1] = radarColor.byte.g;
 			pRaderBuffer[pixelStartPos + 2] = radarColor.byte.b;

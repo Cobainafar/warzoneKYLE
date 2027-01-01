@@ -69,6 +69,7 @@
 #include "intdisplay.h"
 #include "radar.h"
 #include "display3d.h"
+#include "sensorline.h"
 #include "lighting.h"
 #include "console.h"
 #include "projectile.h"
@@ -1557,6 +1558,8 @@ static void drawTiles(iView *player, LightingData& lightData, LightMap& lightmap
 	{
 		doConstructionLines(viewMatrix);
 	}
+	updateSensorLine();
+	drawSensorLine(viewMatrix);
 	locateMouse();
 
 	{
