@@ -350,6 +350,7 @@ namespace
 
 constexpr uint32_t UPDATE_INTERVAL_MS = 500;    // Game time
 constexpr uint32_t CONTESTED_WAIT_MS = 1000;    // Game time
+constexpr uint32_t RESERVE_POWER_MS = 60000;    // Game time
 constexpr uint32_t SETTLE_MS = 3000;            // Real time
 constexpr uint32_t RESEND_INTERVAL_MS = 30000;  // Real time
 
@@ -369,6 +370,7 @@ struct State
 	bool sendNeeded = false;
 	std::map<uint32_t, std::vector<size_t>> teammates;
 	std::map<size_t, uint32_t> contested;  ///< Since when we wanted topics that a teammate may be about to start
+	std::map<size_t, uint32_t> contestedCheap;  ///< The same for topics that are only picked because they are cheap
 };
 State state;
 
@@ -480,8 +482,8 @@ bool hasPick(const STRUCTURE *facility)
 	return true;
 }
 
-/// Without goals, each station that has nothing to do starts the cheapest topic.
-void updateWithoutGoals(const std::vector<STRUCTURE *> &stations, const std::vector<STRUCTURE *> &picked, const ResearchSnapshot &snapshot)
+/// Everything that could be started now and that nobody is on, the cheapest first.
+std::vector<size_t> cheapestTopics(const ResearchSnapshot &snapshot)
 {
 	std::vector<size_t> ready;
 	for (size_t i = 0; i < snapshot.topics.size(); ++i)
@@ -495,13 +497,45 @@ void updateWithoutGoals(const std::vector<STRUCTURE *> &stations, const std::vec
 		const auto &first = snapshot.topics[a], &second = snapshot.topics[b];
 		return first.power != second.power ? first.power < second.power : first.remainingPoints < second.remainingPoints;
 	});
+	return ready;
+}
 
-	// Teammates would pick the same topics at the same moment. The one with the lower number goes first.
-	bool letOthersStart = false;
+/// Teammates would pick the same cheap topics at the same moment. The one with the lower number goes first.
+bool letTeammatesStartFirst()
+{
 	for (uint32_t player = 0; bMultiPlayer && alliancesSharedResearch(game.alliance) && player < selectedPlayer; ++player)
 	{
-		letOthersStart = letOthersStart || (isHumanPlayer(player) && aiCheckAlliances(selectedPlayer, player));
+		if (isHumanPlayer(player) && aiCheckAlliances(selectedPlayer, player))
+		{
+			return true;
+		}
 	}
+	return false;
+}
+
+/// Starts a cheap topic, or returns false if teammates still get the chance to start it first.
+/// waitingSince collects the topics that are still waited for, to replace state.contestedCheap.
+bool startCheapTopic(STRUCTURE *facility, size_t topic, bool letOthersStart, std::map<size_t, uint32_t> &waitingSince)
+{
+	if (letOthersStart)
+	{
+		const auto since = state.contestedCheap.find(topic);
+		const uint32_t begin = since != state.contestedCheap.end() && since->second <= gameTime ? since->second : gameTime;
+		if (gameTime - begin < CONTESTED_WAIT_MS)
+		{
+			waitingSince[topic] = begin;
+			return false;
+		}
+	}
+	start(facility, topic);
+	return true;
+}
+
+/// Without goals, each station that has nothing to do starts the cheapest topic.
+void updateWithoutGoals(const std::vector<STRUCTURE *> &stations, const std::vector<STRUCTURE *> &picked, const ResearchSnapshot &snapshot)
+{
+	const std::vector<size_t> ready = cheapestTopics(snapshot);
+	const bool letOthersStart = letTeammatesStartFirst();
 
 	// One at a time saves up, so that the cheapest one isn't held up by the others.
 	int64_t power = getPowerForNewRequest(selectedPlayer, PowerPriority::Research);
@@ -552,21 +586,47 @@ void updateWithoutGoals(const std::vector<STRUCTURE *> &stations, const std::vec
 			continue;
 		}
 		++next;
-		if (letOthersStart)
+		if (!startCheapTopic(facility, topic, letOthersStart, contested))
 		{
-			const auto since = state.contested.find(topic);
-			const uint32_t begin = since != state.contested.end() && since->second <= gameTime ? since->second : gameTime;
-			if (gameTime - begin < CONTESTED_WAIT_MS)
-			{
-				contested[topic] = begin;
-				continue;
-			}
+			continue;
 		}
-		start(facility, topic);
 		saving = cost > power;
 		power -= cost;
 	}
-	state.contested = contested;
+	state.contestedCheap = contested;
+}
+
+/// Stations that have nothing to do for the goals start the cheapest topics, as long as there is power to spare.
+/// That never holds up a goal: as soon as it needs them, they pause this work, which keeps its progress and isn't paid again.
+/// Returns the stations that are still without work because of the power.
+std::set<uint32_t> fillIdleStations(const std::vector<STRUCTURE *> &idle, const ResearchSnapshot &snapshot, const std::set<size_t> &keepAway, int64_t sparePower)
+{
+	std::set<uint32_t> needPower;
+	std::map<size_t, uint32_t> contested;
+	const bool letOthersStart = letTeammatesStartFirst();
+	std::vector<size_t> ready = cheapestTopics(snapshot);
+	ready.erase(std::remove_if(ready.begin(), ready.end(), [&keepAway](size_t topic) { return keepAway.count(topic) != 0; }), ready.end());
+	auto next = ready.begin();
+	for (STRUCTURE *facility : idle)
+	{
+		if (next == ready.end())
+		{
+			break;
+		}
+		const int64_t cost = snapshot.topics[*next].power;
+		if (cost > 0 && cost > sparePower)
+		{
+			needPower.insert(facility->id);
+			continue;
+		}
+		if (startCheapTopic(facility, *next, letOthersStart, contested))
+		{
+			sparePower -= cost;
+		}
+		++next;
+	}
+	state.contestedCheap = contested;
+	return needPower;
 }
 
 void updateStations()
@@ -704,6 +764,8 @@ void updateStations()
 		}
 	}
 	bool shortOfPower = false;
+	std::set<size_t> keepAway;            // Topics that aren't for filling idle time
+	std::set<uint32_t> keptFree;          // Stations that are about to start work for a goal
 	auto candidate = candidates.begin();
 	for (const auto &job : wanted)
 	{
@@ -713,6 +775,7 @@ void updateStations()
 		}
 		const int64_t cost = snapshot.topics[job.topic].power;
 		const size_t rank = rankOf(job.goal);
+		keepAway.insert(job.topic);
 		if (cost > 0 && saving != nullptr && savingRank <= rank)
 		{
 			shortOfPower = true;
@@ -721,6 +784,7 @@ void updateStations()
 		const bool isContested = contested.count(job.topic) != 0 || (!contested.empty() && job.goal == ResearchPath::NOT_A_GOAL);
 		if (isContested && gameTime - state.contested.emplace(job.topic, gameTime).first->second < CONTESTED_WAIT_MS)
 		{
+			keptFree.insert(candidate->facility->id);
 			++candidate;  // Keeps this station free for it
 			continue;
 		}
@@ -748,6 +812,25 @@ void updateStations()
 			cancelResearch(candidate->facility, ModeQueue);
 		}
 	}
+
+	// No station has to be idle while there is enough power for something else.
+	std::vector<STRUCTURE *> idle;
+	for (STRUCTURE *facility : stations)
+	{
+		if (currentTopic(facility) == nullptr && keptFree.count(facility->id) == 0)
+		{
+			idle.push_back(facility);
+		}
+	}
+	for (const auto &job : later)
+	{
+		if (job.startMs < RESERVE_POWER_MS && keepAway.insert(job.topic).second)
+		{
+			power -= snapshot.topics[job.topic].power;  // The goals need it soon
+		}
+	}
+	keepAway.insert(contested.begin(), contested.end());
+	const std::set<uint32_t> needPower = fillIdleStations(idle, snapshot, keepAway, saving != nullptr ? 0 : power);
 
 	// Tell the player about buildings that are needed to go on.
 	WzString missing;
@@ -779,7 +862,7 @@ void updateStations()
 			status.text = status.goal != ResearchPath::NOT_A_GOAL
 				? WzString::format(_("%s, for your %s: %s"), name.c_str(), goalName(status.goal), researchTopicName(goals[status.goal]).toUtf8().c_str())
 				: goal != goalOf.end() ? WzString::format(_("%s, to speed up research"), name.c_str())
-				: WzString::format(_("Finishing %s first"), name.c_str());
+				: WzString::format(_("%s. There is nothing to do for your goals right now, so it picks cheap research."), name.c_str());
 			if (checkPowerRequest(facility) != -1)
 			{
 				status.needsPower = true;
@@ -799,14 +882,23 @@ void updateStations()
 			status.goal = job.goal;
 			status.waitMs = job.startMs;
 			status.text = WzString::format(_("Waiting. Next is %s, once the techs before it are finished."), researchTopicName(job.topic).toUtf8().c_str());
+			if (needPower.count(facility->id) != 0)
+			{
+				status.text += " " + WzString::fromUtf8(_("There isn't enough power to spare for cheap research until then."));
+			}
 		}
 		else if (!missing.isEmpty())
 		{
 			status.text = WzString::fromUtf8(_("Waiting.")) + " " + missing;
 		}
+		else if (needPower.count(facility->id) != 0)
+		{
+			status.needsPower = true;
+			status.text = WzString::fromUtf8(_("Not needed for your goals, and there isn't enough power for cheap research."));
+		}
 		else
 		{
-			status.text = WzString::fromUtf8(_("Not needed for your goals. Add another goal to keep it busy."));
+			status.text = WzString::fromUtf8(_("Nothing can be researched right now."));
 		}
 	}
 }

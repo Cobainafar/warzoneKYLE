@@ -1492,7 +1492,7 @@ protected:
 		}
 		if (!block->topic.has_value())
 		{
-			return WzString::format(_("Waiting %s"), formatResearchTime(block->endMs - block->startMs).toUtf8().c_str()).toUtf8();
+			return WzString::format(_("Spare: %s. Stations on Auto pick cheap research meanwhile."), formatResearchTime(block->endMs - block->startMs).toUtf8().c_str()).toUtf8();
 		}
 		WzString tip = researchTopicName(*block->topic) + "\n" + WzString::format(_("%s to %s"), formatResearchTime(block->startMs).toUtf8().c_str(), formatResearchTime(block->endMs).toUtf8().c_str());
 		if (block->paused)
@@ -1533,7 +1533,7 @@ protected:
 					frameClipped(x0, y0, x1, y1, 1, body, pal_RGBA(58, 60, 96, 255));
 					if (readable)
 					{
-						texts.draw(WzString::fromUtf8(_("Waiting")) + " " + time, font_small, x0 + 6, y0 + std::min((y1 - y0 - lineHeight(font_small)) / 2, 4), pal_RGBA(163, 165, 196, 255), x1 - x0 - 12, &body);
+						texts.draw(WzString::fromUtf8(_("Spare")) + " " + time, font_small, x0 + 6, y0 + std::min((y1 - y0 - lineHeight(font_small)) / 2, 4), pal_RGBA(163, 165, 196, 255), x1 - x0 - 12, &body);
 					}
 					continue;
 				}
@@ -1585,7 +1585,7 @@ protected:
 				name += WzString::fromUtf8(_(" (slower)"));
 			}
 			const int nameWidth = texts.draw(name, font_regular_bold, clipRect.left() + columnX(station), clipRect.top() + 5, WZCOL_TEXT_BRIGHT);
-			const WzString waiting = waitingMs[station] > 0 ? WzString::format(_("%s waiting"), formatResearchTime(waitingMs[station]).toUtf8().c_str()) : WzString::fromUtf8(_("Always busy"));
+			const WzString waiting = waitingMs[station] > 0 ? WzString::format(_("%s spare"), formatResearchTime(waitingMs[station]).toUtf8().c_str()) : WzString::fromUtf8(_("Always busy"));
 			const int available = std::max(columnWidth() - nameWidth - 8, 0);
 			const int waitingWidth = texts.width(waiting, font_small, available);
 			texts.draw(waiting, font_small, clipRect.left() + columnX(station) + columnWidth() - waitingWidth, clipRect.top() + 7, colourText(), available);
@@ -2073,14 +2073,14 @@ void TechTreeForm::display(int xOffset, int yOffset)
 		const WzString percent = WzString::format("%u%%", downtimePercent);
 		const PIELIGHT colour = downtimePercent >= 30 ? researchGoalColour(1) : downtimePercent >= 10 ? colourGold() : techColours(TechState::Researched).border;
 		const int numberWidth = texts.width(downtime, font_regular_bold) + 6 + texts.width(percent, font_small);
-		const int labelWidth = texts.width(WzString::fromUtf8(_("Station downtime")), font_regular) + 8;
+		const int labelWidth = texts.width(WzString::fromUtf8(_("Spare station time")), font_regular) + 8;
 		if (available >= numberWidth)
 		{
 			int x1 = left + width() - PADDING - numberWidth;
 			const int textY = y0 + 2 + (26 - lineHeight(font_regular)) / 2;
 			if (available >= numberWidth + labelWidth)
 			{
-				texts.draw(WzString::fromUtf8(_("Station downtime")), font_regular, x1 - labelWidth, textY, WZCOL_TEXT_BRIGHT);
+				texts.draw(WzString::fromUtf8(_("Spare station time")), font_regular, x1 - labelWidth, textY, WZCOL_TEXT_BRIGHT);
 			}
 			x1 += texts.draw(downtime, font_regular_bold, x1, textY, colour) + 6;
 			texts.draw(percent, font_small, x1, textY + 2, colour);
